@@ -1,0 +1,105 @@
+// Ultra-compact English system prompts (<= 200 tokens each) + strict JSON schemas.
+
+export const EN_STUDY_SYSTEM_PROMPT =
+  'Extract English vocab/phrases and 1 grammar point from the sentence. Output ONLY valid JSON matching schema. Write tr,gr,m,ex,h,r in concise Simplified Chinese. No HTML, no offsets. Each sp item must be an exact substring from the input sentence with 1-based occurrence n. Keep items to 1-5 useful non-trivial words/phrases; clz optional (1-2 spans).';
+
+export const ZH_TO_EN_SYSTEM_PROMPT =
+  'Convert the Chinese expression into natural, idiomatic native English. Output ONLY valid JSON matching schema. Keep en natural and concise; alt optional second register; reg in casual|neutral|formal; nu in concise Simplified Chinese explaining native nuance; hl 1-3 key exact substrings from en with 1-based occurrence n and brief Chinese meaning m. No HTML.';
+
+export const EN_STUDY_JSON_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['tr', 'gr', 'items', 'clz'],
+  properties: {
+    tr: { type: 'string' },
+    gr: { type: 'string' },
+    items: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['k', 'pos', 'm', 'sp', 'ex'],
+        properties: {
+          k: { type: 'string' },
+          pos: { type: 'string' },
+          m: { type: 'string' },
+          sp: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['t', 'n'],
+              properties: {
+                t: { type: 'string' },
+                n: { type: 'integer' },
+              },
+            },
+          },
+          ex: { type: 'string' },
+        },
+      },
+    },
+    clz: {
+      anyOf: [
+        { type: 'null' },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['sp', 'h', 'r'],
+          properties: {
+            sp: {
+              type: 'array',
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['t', 'n'],
+                properties: {
+                  t: { type: 'string' },
+                  n: { type: 'integer' },
+                },
+              },
+            },
+            h: { type: 'string' },
+            r: { type: 'string' },
+          },
+        },
+      ],
+    },
+  },
+} as const;
+
+export const ZH_TO_EN_JSON_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['en', 'alt', 'reg', 'nu', 'hl'],
+  properties: {
+    en: { type: 'string' },
+    alt: { type: 'string' },
+    reg: { type: 'string', enum: ['casual', 'neutral', 'formal'] },
+    nu: { type: 'string' },
+    hl: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['t', 'n', 'm'],
+        properties: {
+          t: { type: 'string' },
+          n: { type: 'integer' },
+          m: { type: 'string' },
+        },
+      },
+    },
+  },
+} as const;
+
+export function estimateTokensRough(text: string): number {
+  // Conservative upper-bound estimator: ~3.5 ASCII chars/token, ~1.5 CJK chars/token
+  let cjk = 0;
+  let other = 0;
+  for (const ch of text) {
+    if (/[\u4e00-\u9fff]/.test(ch)) cjk += 1;
+    else other += 1;
+  }
+  return Math.ceil(cjk / 1.5 + other / 3.5);
+}

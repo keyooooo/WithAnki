@@ -1,0 +1,32 @@
+{
+  "name": "withanki",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Lightweight Chrome MV3 extension for LLM-assisted English sentence mining, Chinese-to-Native-English conversion, and Anki card generation",
+  "license": "MIT",
+  "scripts": {
+    "dev": "wxt",
+    "build": "wxt build",
+    "zip": "wxt zip",
+    "postinstall": "wxt prepare",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "test": "vitest run",
+    "check:size": "node scripts/check-bundle-size.mjs",
+    "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build && pnpm check:size"
+  },
+  "dependencies": {
+    "preact": "^11.3.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
+    "@preact/preset-vite": "^2.10.6",
+    "@types/chrome": "^0.0.313",
+    "happy-dom": "^21.0.4",
+    "typescript": "^5.8.2",
+    "vitest": "^5.1.2",
+    "wxt": "^0.21.5"
+  }
+}
