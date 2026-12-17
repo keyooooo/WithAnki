@@ -218,8 +218,14 @@ function formatSourceMeta(ctx: SourceContext): string {
   return parts.join(' | ');
 }
 
+export interface CompiledVocabEntry {
+  note: CompiledNote;
+  itemIndex: number;
+}
+
 export interface CompileEnStudyResult {
   vocabNotes: CompiledNote[];
+  vocabEntries: CompiledVocabEntry[];
   clozeNote: CompiledNote | null;
   errors: AppError[];
 }
@@ -234,9 +240,11 @@ export function compileEnStudyNotes(
   const groupTag = makeGroupTag(sentencePlain);
   const sourceMeta = formatSourceMeta(ctx);
   const vocabNotes: CompiledNote[] = [];
+  const vocabEntries: CompiledVocabEntry[] = [];
   const errors: AppError[] = [];
 
-  for (const item of payload.items) {
+  for (let idx = 0; idx < payload.items.length; idx += 1) {
+    const item = payload.items[idx]!;
     const highlighted = compileHighlightedHtml(sentencePlain, item.sp);
     if (!highlighted.ok) {
       errors.push(highlighted.error);
@@ -244,7 +252,7 @@ export function compileEnStudyNotes(
     }
     const targetDisplay = sanitizePlainField(item.k);
     const targetKey = makeTargetKey(targetDisplay, sentencePlain);
-    const ipa = ipaByLemma[targetDisplay.toLowerCase()] ?? '';
+    const ipa = sanitizePlainField(ipaByLemma[targetDisplay.toLowerCase()] ?? '');
     const pos = sanitizePlainField(item.pos);
     const ipaPos = [ipa, pos].filter(Boolean).join(' · ');
     const grammarParts = [
@@ -254,7 +262,7 @@ export function compileEnStudyNotes(
         : '',
     ].filter(Boolean);
 
-    vocabNotes.push({
+    const note: CompiledNote = {
       id: targetKey,
       modelName: NOTE_TYPES.TSC,
       label: targetDisplay,
@@ -272,7 +280,9 @@ export function compileEnStudyNotes(
         SentenceTrans: sanitizePlainField(payload.tr),
         SourceMeta: sourceMeta,
       },
-    });
+    };
+    vocabNotes.push(note);
+    vocabEntries.push({ note, itemIndex: idx });
   }
 
   let clozeNote: CompiledNote | null = null;
@@ -307,12 +317,18 @@ export function compileEnStudyNotes(
     }
   }
 
-  return { vocabNotes, clozeNote, errors };
+  return { vocabNotes, vocabEntries, clozeNote, errors };
+}
+
+export interface CompiledPhraseEntry {
+  note: CompiledNote;
+  phraseIndex: number;
 }
 
 export interface CompileZhToEnResult {
   primaryNote: CompiledNote | null;
   phraseNotes: CompiledNote[];
+  phraseEntries: CompiledPhraseEntry[];
   errors: AppError[];
 }
 
@@ -337,6 +353,7 @@ export function compileZhToEnNotes(
     return {
       primaryNote: null,
       phraseNotes: [],
+      phraseEntries: [],
       errors: [
         {
           code: 'LLM_SCHEMA_INVALID',
@@ -348,10 +365,20 @@ export function compileZhToEnNotes(
   }
 
   let englishMarked = escapeHtml(englishPlain);
-  if (payload.hl.length > 0) {
+  const matchedHighlights: { t: string; n: number; m: string; hlHtml: string; idx: number }[] = [];
+  for (let i = 0; i < payload.hl.length; i += 1) {
+    const h = payload.hl[i]!;
+    const singleRes = compileHighlightedHtml(englishPlain, [{ t: h.t, n: h.n }]);
+    if (singleRes.ok) {
+      matchedHighlights.push({ ...h, hlHtml: singleRes.data, idx: i });
+    } else {
+      errors.push(singleRes.error);
+    }
+  }
+  if (matchedHighlights.length > 0) {
     const highlighted = compileHighlightedHtml(
       englishPlain,
-      payload.hl.map((h) => ({ t: h.t, n: h.n })),
+      matchedHighlights.map((h) => ({ t: h.t, n: h.n })),
     );
     if (highlighted.ok) {
       englishMarked = highlighted.data;
@@ -364,8 +391,8 @@ export function compileZhToEnNotes(
   if (payload.nu.trim()) {
     nuanceParts.push(`<p>${escapeHtml(normalizeTypography(payload.nu))}</p>`);
   }
-  if (payload.hl.length > 0) {
-    const itemsHtml = payload.hl
+  if (matchedHighlights.length > 0) {
+    const itemsHtml = matchedHighlights
       .map(
         (h) =>
           `<li><strong>${escapeHtml(sanitizePlainField(h.t))}</strong>：${escapeHtml(sanitizePlainField(h.m))}</li>`,
@@ -398,14 +425,13 @@ export function compileZhToEnNotes(
     },
   };
 
-  // Optional atomic TSC notes for each highlighted native phrase
+  // Optional atomic TSC notes for each matched highlighted native phrase
   const phraseNotes: CompiledNote[] = [];
-  for (const h of payload.hl) {
-    const hlRes = compileHighlightedHtml(englishPlain, [{ t: h.t, n: h.n }]);
-    if (!hlRes.ok) continue;
+  const phraseEntries: CompiledPhraseEntry[] = [];
+  for (const h of matchedHighlights) {
     const display = sanitizePlainField(h.t);
     const targetKey = makeTargetKey(display, englishPlain);
-    phraseNotes.push({
+    const note: CompiledNote = {
       id: targetKey,
       modelName: NOTE_TYPES.TSC,
       label: display,
@@ -414,7 +440,7 @@ export function compileZhToEnNotes(
       fields: {
         TargetKey: targetKey,
         TargetDisplay: display,
-        SentenceMarked: hlRes.data,
+        SentenceMarked: h.hlHtml,
         SentencePlain: englishPlain,
         MeaningContext: sanitizePlainField(h.m),
         IPA_POS: 'expr.',
@@ -423,8 +449,10 @@ export function compileZhToEnNotes(
         SentenceTrans: chinesePrompt,
         SourceMeta: sourceMeta,
       },
-    });
+    };
+    phraseNotes.push(note);
+    phraseEntries.push({ note, phraseIndex: h.idx });
   }
 
-  return { primaryNote, phraseNotes, errors };
+  return { primaryNote, phraseNotes, phraseEntries, errors };
 }

@@ -32,7 +32,9 @@ export async function runImportBatch(
   sentencePlainForTts: string,
   settings: WithAnkiSettings,
   deps: ImportOrchestratorDeps,
+  options: { allowOfflineEnqueue?: boolean } = {},
 ): Promise<ImportBatchSummary> {
+  const allowOfflineEnqueue = options.allowOfflineEnqueue ?? true;
   const startedAt = Date.now();
   const outcomes: ImportItemOutcome[] = [];
 
@@ -43,8 +45,30 @@ export async function runImportBatch(
   // Step 1: Ensure deck & required note types exist.
   const deckRes = await deps.anki.ensureDeck(deckName);
   if (!deckRes.ok) {
-    if (deckRes.error.code === 'ANKI_UNREACHABLE') {
-      await deps.queue.enqueue(deckName, notes);
+    if (deckRes.error.code === 'ANKI_UNREACHABLE' && allowOfflineEnqueue) {
+      const enqRes = await deps.queue.enqueue(deckName, notes);
+      if (!enqRes.ok) {
+        await deps.diagnostics?.record({
+          ts: Date.now(),
+          scope: 'queue',
+          action: 'enqueue_offline_batch',
+          ok: false,
+          durationMs: Date.now() - startedAt,
+          errorCode: enqRes.error.code,
+          meta: { count: notes.length },
+        });
+        return {
+          outcomes: notes.map((n) => ({
+            noteId: n.id,
+            label: n.label,
+            status: 'failed',
+            errorCode: enqRes.error.code,
+            message: enqRes.error.message,
+          })),
+          ttsUsed: 'skipped',
+          showMultiCardTip: false,
+        };
+      }
       await deps.diagnostics?.record({
         ts: Date.now(),
         scope: 'queue',
@@ -256,19 +280,13 @@ export async function syncOfflineQueueItems(
       await deps.queue.updateStatus(item.id, 'syncing');
     }
 
-    // Use a no-op enqueue wrapper during sync so offline errors update status instead of duplicating.
     const summary = await runImportBatch(
       deckName,
       group.map((g) => g.note),
       sentence,
       settings,
-      {
-        ...deps,
-        queue: {
-          ...deps.queue,
-          enqueue: async () => ({ ok: true as const, data: [] }),
-        } as unknown as OfflineQueueStore,
-      },
+      deps,
+      { allowOfflineEnqueue: false },
     );
 
     for (const outcome of summary.outcomes) {

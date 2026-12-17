@@ -164,4 +164,34 @@ describe('import-orchestrator invariants', () => {
     const syncRes = await syncOfflineQueueItems(DEFAULT_SETTINGS, { anki, queue });
     expect(syncRes).toEqual({ synced: 2, duplicates: 0, failed: 0, remaining: 0 });
   });
+
+  it('reports QUEUE_STORAGE_ERROR instead of queued_offline when offline enqueue fails', async () => {
+    const offlineTransport: AnkiTransport = {
+      async invoke<T>(): Promise<Result<T>> {
+        return {
+          ok: false,
+          error: { code: 'ANKI_UNREACHABLE', message: 'offline', retryable: true },
+        };
+      },
+    };
+    const brokenQueue = new OfflineQueueStore({
+      async get() {
+        throw new Error('QuotaExceededError');
+      },
+      async set() {
+        throw new Error('QuotaExceededError');
+      },
+    });
+
+    const summary = await runImportBatch(
+      'WithAnki::English',
+      makeNotes(1),
+      'We take freedom for granted.',
+      DEFAULT_SETTINGS,
+      { anki: new AnkiClient(offlineTransport), queue: brokenQueue },
+    );
+
+    expect(summary.outcomes[0]?.status).toBe('failed');
+    expect(summary.outcomes[0]?.errorCode).toBe('QUEUE_STORAGE_ERROR');
+  });
 });

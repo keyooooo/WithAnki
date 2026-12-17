@@ -152,4 +152,33 @@ describe('deterministic span & template compiler', () => {
     expect(out.phraseNotes[0]!.modelName).toBe(NOTE_TYPES.TSC);
     expect(out.phraseNotes[0]!.sentencePlainForTts).toBe(out.primaryNote!.sentencePlainForTts);
   });
+
+  it('sanitizes external dictionary IPA and preserves original itemIndex on partial span failure', () => {
+    const out = compileEnStudyNotes(
+      'Her resilience impressed everyone.',
+      {
+        tr: '她的韧性打动了所有人。',
+        gr: '简单主谓宾结构。',
+        items: [
+          { k: 'nonexistent', pos: 'n.', m: '不存在的词', sp: [{ t: 'ghost', n: 1 }], ex: '' },
+          {
+            k: 'resilience',
+            pos: 'n.',
+            m: '韧性',
+            sp: [{ t: 'resilience', n: 1 }],
+            ex: '常见积极特质',
+          },
+        ],
+        clz: null,
+      },
+      CTX,
+      { resilience: '/rɪˈzɪljəns/<script>alert(1)</script>' },
+    );
+
+    expect(out.errors).toHaveLength(1);
+    expect(out.vocabEntries).toHaveLength(1);
+    expect(out.vocabEntries[0]!.itemIndex).toBe(1);
+    expect(out.vocabEntries[0]!.note.fields.IPA_POS).not.toContain('<');
+    expect(out.vocabEntries[0]!.note.fields.IPA_POS).not.toContain('>');
+  });
 });

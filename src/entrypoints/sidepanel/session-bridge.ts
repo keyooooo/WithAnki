@@ -1,0 +1,185 @@
+import {
+  type CompiledPhraseEntry,
+  type CompiledVocabEntry,
+  compileEnStudyNotes,
+  compileZhToEnNotes,
+  sanitizePlainField,
+} from '../../core/compiler';
+import { loadSettings, saveSettings } from '../../core/settings-store';
+import {
+  type AppError,
+  type CompiledNote,
+  type EnStudyLlmPayload,
+  type PendingSelection,
+  type QueueItem,
+  type Result,
+  type RuntimeMessage,
+  STORAGE_KEYS,
+  type StudyMode,
+  type TokenUsage,
+  type WithAnkiSettings,
+  type ZhToEnLlmPayload,
+} from '../../shared/contracts';
+
+export interface SessionSnapshot {
+  mode: StudyMode;
+  sentence: string;
+  selectedText: string;
+  sourceUrl: string;
+  sourceTitle: string;
+  truncated: boolean;
+  enPayload: EnStudyLlmPayload | null;
+  zhPayload: ZhToEnLlmPayload | null;
+  usage: TokenUsage | null;
+  repaired: boolean;
+  warnings: AppError[];
+}
+
+export interface CompiledSessionBundle {
+  vocabEntries: CompiledVocabEntry[];
+  clozeNote: CompiledNote | null;
+  primaryZhNote: CompiledNote | null;
+  phraseEntries: CompiledPhraseEntry[];
+  ttsSentence: string;
+}
+
+// Module-level stable defaults prevent infinite useEffect loops when <App /> is mounted without deps.
+export const defaultLoadSettings = (): Promise<WithAnkiSettings> => loadSettings();
+export const defaultSaveSettings = (s: WithAnkiSettings): Promise<void> => saveSettings(s);
+
+export function defaultSendMessage<T>(msg: RuntimeMessage): Promise<Result<T>> {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage(msg, (res?: Result<T>) => {
+      if (chrome.runtime.lastError) {
+        resolve({
+          ok: false,
+          error: {
+            code: 'ANKI_UNKNOWN_ERROR',
+            message: chrome.runtime.lastError.message ?? '扩展通信失败',
+            retryable: true,
+          },
+        });
+        return;
+      }
+      resolve(
+        res ?? {
+          ok: false,
+          error: { code: 'ANKI_UNKNOWN_ERROR', message: '后台未返回响应', retryable: true },
+        },
+      );
+    });
+  });
+}
+
+export function persistSessionSnapshot(snap: SessionSnapshot): void {
+  if (typeof chrome !== 'undefined' && chrome.storage?.session) {
+    void chrome.storage.session.set({ [STORAGE_KEYS.SESSION_SNAPSHOT]: snap });
+  }
+}
+
+export async function readQueueFromStorage(): Promise<QueueItem[]> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) return [];
+  const raw = await chrome.storage.local.get(STORAGE_KEYS.OFFLINE_QUEUE);
+  const arr = raw[STORAGE_KEYS.OFFLINE_QUEUE];
+  return Array.isArray(arr) ? (arr as QueueItem[]) : [];
+}
+
+export async function readInitialSessionStorage(): Promise<{
+  pending?: PendingSelection;
+  snapshot?: SessionSnapshot;
+}> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.session) return {};
+  const sess = await chrome.storage.session.get([
+    STORAGE_KEYS.PENDING_SELECTION,
+    STORAGE_KEYS.SESSION_SNAPSHOT,
+  ]);
+  return {
+    pending: sess[STORAGE_KEYS.PENDING_SELECTION] as PendingSelection | undefined,
+    snapshot: sess[STORAGE_KEYS.SESSION_SNAPSHOT] as SessionSnapshot | undefined,
+  };
+}
+
+export function compileSessionBundle(opts: {
+  mode: StudyMode;
+  sentence: string;
+  enPayload: EnStudyLlmPayload | null;
+  zhPayload: ZhToEnLlmPayload | null;
+  sourceTitle: string;
+  sourceUrl: string;
+  ipaMap: Readonly<Record<string, string>>;
+}): CompiledSessionBundle {
+  const ctx = { sourceTitle: opts.sourceTitle, sourceUrl: opts.sourceUrl };
+  if (opts.mode === 'en_study' && opts.enPayload) {
+    const res = compileEnStudyNotes(opts.sentence, opts.enPayload, ctx, opts.ipaMap);
+    return {
+      vocabEntries: res.vocabEntries,
+      clozeNote: res.clozeNote,
+      primaryZhNote: null,
+      phraseEntries: [],
+      ttsSentence: sanitizePlainField(opts.sentence),
+    };
+  }
+  if (opts.mode === 'zh_to_en' && opts.zhPayload) {
+    const res = compileZhToEnNotes(opts.sentence, opts.zhPayload, ctx);
+    return {
+      vocabEntries: [],
+      clozeNote: null,
+      primaryZhNote: res.primaryNote,
+      phraseEntries: res.phraseEntries,
+      ttsSentence: res.primaryNote?.sentencePlainForTts ?? sanitizePlainField(opts.zhPayload.en),
+    };
+  }
+  return {
+    vocabEntries: [],
+    clozeNote: null,
+    primaryZhNote: null,
+    phraseEntries: [],
+    ttsSentence: '',
+  };
+}
+
+export function vocabCheckKey(itemIndex: number): string {
+  return `__en_vocab_${itemIndex}__`;
+}
+
+export function phraseCheckKey(phraseIndex: number): string {
+  return `__zh_phrase_${phraseIndex}__`;
+}
+
+export const CLOZE_CHECK_KEY = '__en_cloze__';
+export const ZH_PRIMARY_CHECK_KEY = '__zh_primary__';
+
+export function buildInitialCheckedIds(
+  bundle: CompiledSessionBundle,
+  mode: StudyMode,
+): Record<string, boolean> {
+  if (mode === 'zh_to_en') {
+    const next: Record<string, boolean> = { [ZH_PRIMARY_CHECK_KEY]: true };
+    for (const p of bundle.phraseEntries) next[phraseCheckKey(p.phraseIndex)] = false;
+    return next;
+  }
+  const next: Record<string, boolean> = {};
+  for (const v of bundle.vocabEntries) next[vocabCheckKey(v.itemIndex)] = true;
+  if (bundle.clozeNote) next[CLOZE_CHECK_KEY] = true;
+  return next;
+}
+
+export function selectCheckedNotes(
+  bundle: CompiledSessionBundle,
+  checkedIds: Readonly<Record<string, boolean>>,
+): CompiledNote[] {
+  const selected: CompiledNote[] = [];
+  for (const v of bundle.vocabEntries) {
+    if (checkedIds[vocabCheckKey(v.itemIndex)]) selected.push(v.note);
+  }
+  if (bundle.clozeNote && checkedIds[CLOZE_CHECK_KEY]) {
+    selected.push(bundle.clozeNote);
+  }
+  if (bundle.primaryZhNote && checkedIds[ZH_PRIMARY_CHECK_KEY]) {
+    selected.push(bundle.primaryZhNote);
+  }
+  for (const p of bundle.phraseEntries) {
+    if (checkedIds[phraseCheckKey(p.phraseIndex)]) selected.push(p.note);
+  }
+  return selected;
+}
