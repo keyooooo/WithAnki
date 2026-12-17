@@ -17,8 +17,8 @@ export default defineConfig({
     description:
       'Lightweight LLM-assisted English sentence mining, Chinese-to-Native-English conversion, and Anki card generator.',
     permissions: ['sidePanel', 'contextMenus', 'storage', 'activeTab'],
-    host_permissions: ['http://127.0.0.1:8765/*', 'http://localhost:8765/*'],
-    optional_host_permissions: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*'],
+    host_permissions: ['http://127.0.0.1/*', 'http://localhost/*'],
+    optional_host_permissions: ['https://*/*'],
     action: {
       default_title: 'WithAnki',
     },

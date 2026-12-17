@@ -28,12 +28,12 @@ const AZURE_VOICES = [
 
 const AZURE_REGION_RE = /^[a-z0-9-]+$/i;
 
+function isBuiltInLocalHost(originPattern: string): boolean {
+  return originPattern === 'http://localhost/*' || originPattern === 'http://127.0.0.1/*';
+}
+
 function isRequestableOrigin(originPattern: string): boolean {
-  return (
-    originPattern.startsWith('https://') ||
-    originPattern === 'http://localhost/*' ||
-    originPattern === 'http://127.0.0.1/*'
-  );
+  return originPattern.startsWith('https://');
 }
 
 export function SettingsDrawer({
@@ -76,7 +76,7 @@ export function SettingsDrawer({
       const origin = extractOriginPattern(candidateUrl);
       if (origin) {
         if (isRequestableOrigin(origin)) origins.add(origin);
-        else skippedNonStandardOrigin = true;
+        else if (!isBuiltInLocalHost(origin)) skippedNonStandardOrigin = true;
       }
     }
 
@@ -138,7 +138,8 @@ export function SettingsDrawer({
           text: `AnkiConnect 授权通过，3 套零 JS 模板已就绪（${res.data.models.join(' / ')}）。`,
         });
       } else {
-        setMsg({ kind: 'err', text: `[${res.error.code}] ${res.error.message}` });
+        const detail = res.error.detail ? ` (${res.error.detail.slice(0, 120)})` : '';
+        setMsg({ kind: 'err', text: `[${res.error.code}] ${res.error.message}${detail}` });
       }
     })();
   };
