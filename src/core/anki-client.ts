@@ -37,7 +37,7 @@ export class LegacyV6AnkiTransport implements AnkiTransport {
   constructor(
     private readonly endpoint: string,
     private readonly apiKey = '',
-    private readonly fetchImpl: FetchLike = fetch,
+    private readonly fetchImpl: FetchLike = (input, init) => globalThis.fetch(input, init),
   ) {}
 
   async invoke<T>(action: string, params?: Record<string, unknown>): Promise<Result<T>> {
@@ -47,7 +47,9 @@ export class LegacyV6AnkiTransport implements AnkiTransport {
 
     let res: Response;
     try {
-      res = await this.fetchImpl(this.endpoint, {
+      // Detach from `this` so Blink WebIDL never throws `Illegal invocation` on globalThis.fetch.
+      const doFetch = this.fetchImpl;
+      res = await doFetch(this.endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),

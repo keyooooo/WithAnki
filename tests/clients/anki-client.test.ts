@@ -117,4 +117,26 @@ describe('AnkiClient (Legacy v6)', () => {
     expect(lockRes.ok).toBe(false);
     if (!lockRes.ok) expect(lockRes.error.code).toBe('ANKI_EDITOR_LOCKED');
   });
+
+  it('invokes fetch unbound (never as a method on LegacyV6AnkiTransport) to prevent Blink WorkerGlobalScope Illegal invocation', async () => {
+    // Emulate Chromium ServiceWorkerGlobalScope.fetch WebIDL brand check
+    function strictWebIdlFetch(this: unknown): Promise<Response> {
+      if (this !== undefined && this !== globalThis) {
+        throw new TypeError("Failed to execute 'fetch' on 'WorkerGlobalScope': Illegal invocation");
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ result: { permission: 'granted' }, error: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    }
+
+    const client = new AnkiClient(
+      new LegacyV6AnkiTransport('http://127.0.0.1:8765', '', strictWebIdlFetch as typeof fetch),
+    );
+    const res = await client.requestPermission();
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.data.permission).toBe('granted');
+  });
 });
