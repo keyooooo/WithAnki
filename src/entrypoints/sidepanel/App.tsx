@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { CardPreview } from './CardPreview';
 import { QueueDrawer } from './QueueDrawer';
 import { SettingsDrawer } from './SettingsDrawer';
@@ -8,14 +8,55 @@ import { ZhToEnPanel } from './ZhToEnPanel';
 
 interface AppProps {
   deps?: StudySessionDeps;
+  floating?: boolean;
 }
 
-export function App({ deps }: AppProps) {
-  const session = useStudySession(deps);
+function detectFloatingMode(propFloating?: boolean): boolean {
+  if (propFloating !== undefined) return propFloating;
+  if (typeof window === 'undefined') return false;
+  if (new URLSearchParams(window.location.search).get('floating') === '1') return true;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+function summarizeImportFooter(
+  outcomes: readonly { status: 'imported' | 'duplicate' | 'queued_offline' | 'failed' }[],
+): { text: string; tone: 'ok' | 'warn' | '' } {
+  let imported = 0;
+  let duplicate = 0;
+  let queued = 0;
+  let failed = 0;
+  for (const o of outcomes) {
+    if (o.status === 'imported') imported += 1;
+    else if (o.status === 'duplicate') duplicate += 1;
+    else if (o.status === 'queued_offline') queued += 1;
+    else failed += 1;
+  }
+  const parts: string[] = [];
+  if (imported > 0) parts.push(`✓ 导入 ${imported}`);
+  if (duplicate > 0) parts.push(`重复 ${duplicate}`);
+  if (queued > 0) parts.push(`离线队列 ${queued}`);
+  if (failed > 0) parts.push(`失败 ${failed}`);
+  const tone = failed > 0 || queued > 0 ? 'warn' : imported > 0 ? 'ok' : '';
+  return { text: parts.join(' · ') || '已处理', tone };
+}
+
+export function App({ deps, floating }: AppProps) {
+  const isFloating = detectFloatingMode(floating);
+  const session = useStudySession(deps, isFloating ? 'floating' : 'sidepanel');
+  const mainRef = useRef<HTMLElement | null>(null);
   const [view, setView] = useState<'main' | 'queue' | 'settings'>('main');
   const [manualText, setManualText] = useState('');
+  const [showManualBox, setShowManualBox] = useState(false);
   const [copiedOllama, setCopiedOllama] = useState(false);
 
+  const hasResult = Boolean(
+    (session.mode === 'en_study' && session.enPayload) ||
+      (session.mode === 'zh_to_en' && session.zhPayload),
+  );
   const hasAzureTts = Boolean(
     session.settings.azureTtsRegion.trim() && session.settings.azureTtsKey.trim(),
   );
@@ -24,11 +65,33 @@ export function App({ deps }: AppProps) {
     typeof chrome !== 'undefined' && chrome.runtime?.id ? chrome.runtime.id : '<YOUR_EXT_ID>';
   const ollamaCmd = `OLLAMA_ORIGINS="chrome-extension://${extId}" ollama serve`;
 
+  useEffect(() => {
+    if (!isFloating) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      window.parent?.postMessage({ source: 'withanki-float', type: 'CLOSE' }, '*');
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFloating]);
+
+  useEffect(() => {
+    if (!session.importSummary || !mainRef.current) return;
+    mainRef.current.scrollTop = mainRef.current.scrollHeight;
+  }, [session.importSummary]);
+
+  const shouldShowManualForm = !isFloating || !hasResult || showManualBox;
+  const footerSummary = session.importSummary
+    ? summarizeImportFooter(session.importSummary.outcomes)
+    : null;
+
   return (
-    <div class="shell">
+    <div class={`shell ${isFloating ? 'floating' : ''}`}>
       <header class="topbar">
         <div class="brand">
-          <span>WithAnki</span>
+          {!isFloating && <span>WithAnki</span>}
           <div class="mode-tabs" role="tablist" aria-label="学习模式">
             <button
               type="button"
@@ -51,6 +114,11 @@ export function App({ deps }: AppProps) {
           </div>
         </div>
         <div class="top-actions">
+          {isFloating && hasResult && view === 'main' && (
+            <button type="button" class="icon-btn" onClick={() => setShowManualBox((v) => !v)}>
+              {showManualBox ? '收起输入' : '输入'}
+            </button>
+          )}
           <button
             type="button"
             class="icon-btn"
@@ -71,11 +139,12 @@ export function App({ deps }: AppProps) {
         </div>
       </header>
 
-      <main class="main">
+      <main class="main" ref={mainRef}>
         {view === 'settings' && (
           <SettingsDrawer
             settings={session.settings}
             diagnostics={session.diagnostics}
+            isFloating={isFloating}
             onSave={session.persistSettings}
             onClose={() => setView('main')}
             sendMsg={session.sendMsg}
@@ -92,48 +161,51 @@ export function App({ deps }: AppProps) {
 
         {view === 'main' && (
           <>
-            <form
-              class="card"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!manualText.trim() || busyAnalyzing) return;
-                session.analyzeManualInput(manualText, session.mode);
-              }}
-            >
-              <div class="between" style="margin-bottom:6px;">
-                <span class="muted">在网页划句（或右键 PDF 选中文本），也可以直接在此粘贴：</span>
-                {session.usage && (
-                  <span class="pill">
-                    {session.usage.promptTokens}入 / {session.usage.completionTokens}出 tok
+            {shouldShowManualForm && (
+              <form
+                class="card"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!manualText.trim() || busyAnalyzing) return;
+                  setShowManualBox(false);
+                  session.analyzeManualInput(manualText, session.mode);
+                }}
+              >
+                <div class="between" style="margin-bottom:6px;">
+                  <span class="muted">在网页划句（或右键 PDF），也可直接粘贴：</span>
+                  {session.usage && (
+                    <span class="pill">
+                      {session.usage.promptTokens}入 / {session.usage.completionTokens}出 tok
+                    </span>
+                  )}
+                </div>
+                <textarea
+                  placeholder={
+                    session.mode === 'en_study'
+                      ? '粘贴一段英语句子，一键提取生词与语法...'
+                      : '输入一句中文表达，转成地道 Native English 并制卡...'
+                  }
+                  value={manualText}
+                  onInput={(e) => setManualText((e.target as HTMLTextAreaElement).value)}
+                />
+                <div class="between" style="margin-top:8px;">
+                  <span class="muted">
+                    {session.settings.model} · {session.settings.deckName}
                   </span>
-                )}
-              </div>
-              <textarea
-                placeholder={
-                  session.mode === 'en_study'
-                    ? '粘贴一段英语句子，一键提取生词与语法...'
-                    : '输入一句中文表达，转成地道 Native English 并制卡...'
-                }
-                value={manualText}
-                onInput={(e) => setManualText((e.target as HTMLTextAreaElement).value)}
-              />
-              <div class="between" style="margin-top:8px;">
-                <span class="muted">
-                  当前：{session.settings.model} · 牌组 {session.settings.deckName}
-                </span>
-                <button
-                  type="submit"
-                  class="btn primary sm"
-                  disabled={busyAnalyzing || !manualText.trim()}
-                >
-                  {session.status === 'repairing'
-                    ? '修复中...'
-                    : session.status === 'analyzing'
-                      ? '分析中...'
-                      : '立即分析'}
-                </button>
-              </div>
-            </form>
+                  <button
+                    type="submit"
+                    class="btn primary sm"
+                    disabled={busyAnalyzing || !manualText.trim()}
+                  >
+                    {session.status === 'repairing'
+                      ? '修复中...'
+                      : session.status === 'analyzing'
+                        ? '分析中...'
+                        : '立即分析'}
+                  </button>
+                </div>
+              </form>
+            )}
 
             {session.truncated && (
               <div class="banner warn">
@@ -228,16 +300,18 @@ export function App({ deps }: AppProps) {
             {session.selectedNotes.length > 0 && (
               <>
                 <CardPreview notes={session.selectedNotes} hasAzureTts={hasAzureTts} />
-                <button
-                  type="button"
-                  class="btn primary"
-                  disabled={session.status === 'importing'}
-                  onClick={() => void session.submitImport()}
-                >
-                  {session.status === 'importing'
-                    ? '正在写入 Anki...'
-                    : `导入 Anki（${session.selectedNotes.length} 张卡）`}
-                </button>
+                {!isFloating && (
+                  <button
+                    type="button"
+                    class="btn primary"
+                    disabled={session.status === 'importing'}
+                    onClick={() => void session.submitImport()}
+                  >
+                    {session.status === 'importing'
+                      ? '正在写入 Anki...'
+                      : `导入 Anki（${session.selectedNotes.length} 张卡）`}
+                  </button>
+                )}
               </>
             )}
 
@@ -277,13 +351,37 @@ export function App({ deps }: AppProps) {
 
             {session.status === 'idle' && !session.enPayload && !session.zhPayload && (
               <div class="muted" style="text-align:center;padding:16px 8px;">
-                选中网页英文长难句（学习生词+语法）或中文句子（转 Native English），点击浮层按钮或按
-                Alt+A 开始。
+                选中网页英文长难句（学习生词+语法）或中文句子（转 Native English），点击选区上方
+                Anki 按钮或按 Alt+A 开始。
               </div>
             )}
           </>
         )}
       </main>
+
+      {isFloating && view === 'main' && hasResult && (
+        <footer class="sticky-footer">
+          {footerSummary ? (
+            <span class={`pill ${footerSummary.tone}`}>{footerSummary.text}</span>
+          ) : (
+            <div class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+              {session.usage
+                ? `${session.usage.promptTokens}入/${session.usage.completionTokens}出 · ${session.settings.model}`
+                : session.settings.model}
+            </div>
+          )}
+          <button
+            type="button"
+            class="btn primary sm"
+            disabled={session.status === 'importing' || session.selectedNotes.length === 0}
+            onClick={() => void session.submitImport()}
+          >
+            {session.status === 'importing'
+              ? '写入中...'
+              : `导入 Anki（${session.selectedNotes.length}）`}
+          </button>
+        </footer>
+      )}
     </div>
   );
 }

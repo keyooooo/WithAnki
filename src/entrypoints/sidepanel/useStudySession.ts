@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { sanitizePlainField } from '../../core/compiler';
 import { DiagnosticsStore } from '../../core/diagnostics';
 import { analyzeSentence, askFollowup } from '../../core/llm-client';
 import { clampSelectionLength, detectStudyMode } from '../../core/sentence';
@@ -7,6 +6,7 @@ import {
   type AnkiDupStatus,
   type AppError,
   DEFAULT_SETTINGS,
+  type DisplayMode,
   type EnStudyLlmPayload,
   type PendingSelection,
   type QueueItem,
@@ -28,9 +28,11 @@ import {
   persistSessionSnapshot,
   readInitialSessionStorage,
   readQueueFromStorage,
+  runEnPostEnrichment,
   type SessionSnapshot,
   selectCheckedNotes,
-  vocabCheckKey,
+  shouldConsumePendingSelection,
+  uncheckDuplicateVocab,
 } from './session-bridge';
 import { useSessionActions } from './useSessionActions';
 
@@ -44,7 +46,7 @@ export interface StudySessionDeps {
 
 const diagnostics = new DiagnosticsStore();
 
-export function useStudySession(deps: StudySessionDeps = {}) {
+export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMode = 'sidepanel') {
   const sendMsg = deps.sendMessage ?? defaultSendMessage;
   const analyzeFn = deps.analyzeFn ?? analyzeSentence;
   const followupFn = deps.followupFn ?? askFollowup;
@@ -210,25 +212,17 @@ export function useStudySession(deps: StudySessionDeps = {}) {
       const onRepairStart = () => {
         if (!controller.signal.aborted) setStatus('repairing');
       };
-
+      const baseAnalyzeOpts = {
+        text: clamped.text,
+        selectedText: input.selectedText,
+        settings: activeSettings,
+        signal: controller.signal,
+        onRepairStart,
+      };
       const res =
         input.mode === 'en_study'
-          ? await analyzeFn({
-              mode: 'en_study',
-              text: clamped.text,
-              selectedText: input.selectedText,
-              settings: activeSettings,
-              signal: controller.signal,
-              onRepairStart,
-            })
-          : await analyzeFn({
-              mode: 'zh_to_en',
-              text: clamped.text,
-              selectedText: input.selectedText,
-              settings: activeSettings,
-              signal: controller.signal,
-              onRepairStart,
-            });
+          ? await analyzeFn({ mode: 'en_study', ...baseAnalyzeOpts })
+          : await analyzeFn({ mode: 'zh_to_en', ...baseAnalyzeOpts });
 
       if (controller.signal.aborted) return;
 
@@ -296,34 +290,20 @@ export function useStudySession(deps: StudySessionDeps = {}) {
       });
 
       if (nextEn) {
-        const cleanSentence = sanitizePlainField(clamped.text);
-        const lemmas = initialBundle.vocabEntries.map((v) => v.note.label);
-        void sendMsg<Record<string, AnkiDupStatus>>({
-          type: 'ANKI_CHECK_LEMMAS',
-          payload: { sentence: cleanSentence, lemmas },
-        }).then((dupRes) => {
-          if (controller.signal.aborted || !dupRes.ok) return;
-          setDupStatuses(dupRes.data);
-          setCheckedIds((prev) => {
-            const updated = { ...prev };
-            for (const entry of initialBundle.vocabEntries) {
-              const st = dupRes.data[entry.note.label.toLowerCase()];
-              if (st?.sameSentenceExists || st?.otherSentenceExists) {
-                updated[vocabCheckKey(entry.itemIndex)] = false;
-              }
-            }
-            return updated;
-          });
+        runEnPostEnrichment({
+          sentence: clamped.text,
+          vocabEntries: initialBundle.vocabEntries,
+          enableDictIpa: activeSettings.enableDictIpa,
+          signal: controller.signal,
+          sendMsg,
+          onDupStatuses: (statuses) => {
+            setDupStatuses(statuses);
+            setCheckedIds((prev) =>
+              uncheckDuplicateVocab(prev, initialBundle.vocabEntries, statuses),
+            );
+          },
+          onIpaMap: setIpaMap,
         });
-
-        if (activeSettings.enableDictIpa) {
-          void sendMsg<Record<string, string>>({
-            type: 'DICT_LOOKUP_IPA',
-            payload: { words: lemmas },
-          }).then((ipaRes) => {
-            if (!controller.signal.aborted && ipaRes.ok) setIpaMap(ipaRes.data);
-          });
-        }
       }
     },
     [actions.resetInteractionState, analyzeFn, sendMsg],
@@ -341,8 +321,18 @@ export function useStudySession(deps: StudySessionDeps = {}) {
     });
     settingsReadyRef.current = settingsPromise;
 
+    const hostTabIdPromise: Promise<number | null> =
+      surface === 'floating'
+        ? sendMsg<number | null>({ type: 'GET_SENDER_TAB_ID' }).then((res) =>
+            res.ok && typeof res.data === 'number' ? res.data : null,
+          )
+        : Promise.resolve(null);
+
     const consumePending = async (pending: PendingSelection | undefined) => {
       if (!mounted || !pending || pending.requestId <= lastRequestIdRef.current) return;
+      const hostTabId = await hostTabIdPromise;
+      if (!mounted || !shouldConsumePendingSelection(pending, surface, hostTabId)) return;
+      if (pending.requestId <= lastRequestIdRef.current) return;
       lastRequestIdRef.current = pending.requestId;
       if (typeof chrome !== 'undefined' && chrome.storage?.session) {
         await chrome.storage.session.remove(STORAGE_KEYS.PENDING_SELECTION);
@@ -365,12 +355,15 @@ export function useStudySession(deps: StudySessionDeps = {}) {
       await settingsPromise;
       if (!mounted) return;
       await refreshQueue();
-      const { pending, snapshot } = await readInitialSessionStorage();
-      if (pending) {
+      const [{ pending, snapshot }, hostTabId] = await Promise.all([
+        readInitialSessionStorage(),
+        hostTabIdPromise,
+      ]);
+      if (pending && shouldConsumePendingSelection(pending, surface, hostTabId)) {
         await consumePending(pending);
         return;
       }
-      if (snapshot && mounted) {
+      if (snapshot && mounted && lastRequestIdRef.current === 0 && sessionGenRef.current === 0) {
         setModeState(snapshot.mode);
         setSentence(snapshot.sentence);
         setSelectedText(snapshot.selectedText);
@@ -422,7 +415,7 @@ export function useStudySession(deps: StudySessionDeps = {}) {
         chrome.storage.onChanged.removeListener(onStorageChanged);
       }
     };
-  }, [actions.cancelFollowup, loadSettingsFn, refreshQueue, runAnalysis, sendMsg]);
+  }, [actions.cancelFollowup, loadSettingsFn, refreshQueue, runAnalysis, sendMsg, surface]);
 
   const setMode = useCallback(
     (nextMode: StudyMode) => {

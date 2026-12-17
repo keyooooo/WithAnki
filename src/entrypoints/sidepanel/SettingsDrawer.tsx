@@ -2,17 +2,20 @@ import { useEffect, useState } from 'preact/hooks';
 import type { DiagnosticsStore } from '../../core/diagnostics';
 import { extractOriginPattern } from '../../core/settings-store';
 import {
+  type DisplayMode,
   getPresetById,
   LLM_PROVIDER_PRESETS,
   type LlmProviderPresetId,
   type Result,
   type RuntimeMessage,
+  type TriggerPlacement,
   type WithAnkiSettings,
 } from '../../shared/contracts';
 
 interface SettingsDrawerProps {
   settings: WithAnkiSettings;
   diagnostics: DiagnosticsStore;
+  isFloating?: boolean;
   onSave: (next: WithAnkiSettings) => Promise<void>;
   onClose: () => void;
   sendMsg: <T>(msg: RuntimeMessage) => Promise<Result<T>>;
@@ -39,6 +42,7 @@ function isRequestableOrigin(originPattern: string): boolean {
 export function SettingsDrawer({
   settings,
   diagnostics,
+  isFloating = false,
   onSave,
   onClose,
   sendMsg,
@@ -105,7 +109,12 @@ export function SettingsDrawer({
         setMsg(
           granted
             ? { kind: 'ok', text: '设置已保存，域名访问权限已就绪。' }
-            : { kind: 'info', text: '设置已保存，但部分域名权限未授予（发起请求时可能受限）。' },
+            : {
+                kind: 'info',
+                text: isFloating
+                  ? '设置已保存，但部分域名权限未授予；可点顶部 ◫ 切到右侧边栏再点保存以弹出权限确认。'
+                  : '设置已保存，但部分域名权限未授予（发起请求时可能受限）。',
+              },
         );
       }
     })();
@@ -176,6 +185,54 @@ export function SettingsDrawer({
           {msg.text}
         </div>
       )}
+
+      <div class="field-group">
+        <label for="wa-display-mode">弹窗形态（网页划句默认打开方式）</label>
+        <select
+          id="wa-display-mode"
+          value={draft.displayMode}
+          onChange={(e) =>
+            setDraft({
+              ...draft,
+              displayMode: (e.target as HTMLSelectElement).value as DisplayMode,
+            })
+          }
+        >
+          <option value="floating">页内悬浮窗口（推荐，不挤压网页排版、可拖动/固定）</option>
+          <option value="sidepanel">浏览器右侧边栏</option>
+        </select>
+      </div>
+
+      <div class="field-group">
+        <label for="wa-trigger-pos">划词悬浮按钮位置（防与 Read Frog 等插件重叠）</label>
+        <select
+          id="wa-trigger-pos"
+          value={draft.triggerPlacement}
+          onChange={(e) =>
+            setDraft({
+              ...draft,
+              triggerPlacement: (e.target as HTMLSelectElement).value as TriggerPlacement,
+            })
+          }
+        >
+          <option value="above">选区上方（默认，避开 Read Frog 底部工具条）</option>
+          <option value="below">选区下方</option>
+          <option value="hidden">隐藏悬浮按钮（仅用 Alt+A 快捷键或右键菜单）</option>
+        </select>
+      </div>
+
+      <label class="row" style="margin-bottom:10px;cursor:pointer;">
+        <input
+          type="checkbox"
+          checked={draft.triggerRequireAlt}
+          onChange={(e) =>
+            setDraft({ ...draft, triggerRequireAlt: (e.target as HTMLInputElement).checked })
+          }
+        />
+        <span class="muted">零打扰模式：仅按住 Alt 键划词时显示悬浮按钮</span>
+      </label>
+
+      <hr style="border:0;border-top:1px solid var(--border);margin:10px 0;" />
 
       <div class="field-group">
         <label for="wa-preset">大模型服务商预设（覆盖常见英语/翻译插件主流接口）</label>

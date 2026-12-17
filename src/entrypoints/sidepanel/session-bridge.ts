@@ -7,8 +7,10 @@ import {
 } from '../../core/compiler';
 import { loadSettings, saveSettings } from '../../core/settings-store';
 import {
+  type AnkiDupStatus,
   type AppError,
   type CompiledNote,
+  type DisplayMode,
   type EnStudyLlmPayload,
   type PendingSelection,
   type QueueItem,
@@ -82,6 +84,25 @@ export async function readQueueFromStorage(): Promise<QueueItem[]> {
   const raw = await chrome.storage.local.get(STORAGE_KEYS.OFFLINE_QUEUE);
   const arr = raw[STORAGE_KEYS.OFFLINE_QUEUE];
   return Array.isArray(arr) ? (arr as QueueItem[]) : [];
+}
+
+export function shouldConsumePendingSelection(
+  pending: PendingSelection,
+  surface: DisplayMode,
+  hostTabId: number | null,
+): boolean {
+  if (pending.targetSurface && pending.targetSurface !== surface) {
+    return false;
+  }
+  if (
+    surface === 'floating' &&
+    hostTabId !== null &&
+    pending.tabId !== undefined &&
+    pending.tabId !== hostTabId
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export async function readInitialSessionStorage(): Promise<{
@@ -162,6 +183,53 @@ export function buildInitialCheckedIds(
   for (const v of bundle.vocabEntries) next[vocabCheckKey(v.itemIndex)] = true;
   if (bundle.clozeNote) next[CLOZE_CHECK_KEY] = true;
   return next;
+}
+
+export function uncheckDuplicateVocab(
+  prev: Readonly<Record<string, boolean>>,
+  vocabEntries: readonly CompiledVocabEntry[],
+  dupStatuses: Readonly<Record<string, AnkiDupStatus>>,
+): Record<string, boolean> {
+  const updated = { ...prev };
+  for (const entry of vocabEntries) {
+    const st = dupStatuses[entry.note.label.toLowerCase()];
+    if (st?.sameSentenceExists || st?.otherSentenceExists) {
+      updated[vocabCheckKey(entry.itemIndex)] = false;
+    }
+  }
+  return updated;
+}
+
+export function runEnPostEnrichment(opts: {
+  sentence: string;
+  vocabEntries: readonly CompiledVocabEntry[];
+  enableDictIpa: boolean;
+  signal: AbortSignal;
+  sendMsg: <T>(msg: RuntimeMessage) => Promise<Result<T>>;
+  onDupStatuses: (statuses: Record<string, AnkiDupStatus>) => void;
+  onIpaMap: (ipa: Record<string, string>) => void;
+}): void {
+  const cleanSentence = sanitizePlainField(opts.sentence);
+  const lemmas = opts.vocabEntries.map((v) => v.note.label);
+  void opts
+    .sendMsg<Record<string, AnkiDupStatus>>({
+      type: 'ANKI_CHECK_LEMMAS',
+      payload: { sentence: cleanSentence, lemmas },
+    })
+    .then((dupRes) => {
+      if (!opts.signal.aborted && dupRes.ok) opts.onDupStatuses(dupRes.data);
+    });
+
+  if (opts.enableDictIpa) {
+    void opts
+      .sendMsg<Record<string, string>>({
+        type: 'DICT_LOOKUP_IPA',
+        payload: { words: lemmas },
+      })
+      .then((ipaRes) => {
+        if (!opts.signal.aborted && ipaRes.ok) opts.onIpaMap(ipaRes.data);
+      });
+  }
 }
 
 export function selectCheckedNotes(

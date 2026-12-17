@@ -1,4 +1,10 @@
-import { DEFAULT_SETTINGS, STORAGE_KEYS, type WithAnkiSettings } from '../shared/contracts';
+import {
+  DEFAULT_SETTINGS,
+  DEFAULT_UI_PREFS,
+  STORAGE_KEYS,
+  type UiPrefs,
+  type WithAnkiSettings,
+} from '../shared/contracts';
 
 export interface DualStorage {
   localGet(key: string): Promise<Record<string, unknown>>;
@@ -50,6 +56,12 @@ export async function saveSettings(
   const store = storage === undefined ? getBrowserDualStorage() : storage;
   if (!store) return;
 
+  const uiPrefs: UiPrefs = {
+    displayMode: settings.displayMode,
+    triggerPlacement: settings.triggerPlacement,
+    triggerRequireAlt: settings.triggerRequireAlt,
+  };
+
   if (settings.sessionOnlyKeys) {
     const stripped: WithAnkiSettings = {
       ...settings,
@@ -57,7 +69,10 @@ export async function saveSettings(
       azureTtsKey: '',
       ankiApiKey: '',
     };
-    await store.localSet({ [STORAGE_KEYS.SETTINGS]: stripped });
+    await store.localSet({
+      [STORAGE_KEYS.SETTINGS]: stripped,
+      [STORAGE_KEYS.UI_PREFS]: uiPrefs,
+    });
     await store.sessionSet({
       [STORAGE_KEYS.SESSION_KEYS]: {
         apiKey: settings.apiKey,
@@ -66,9 +81,26 @@ export async function saveSettings(
       },
     });
   } else {
-    await store.localSet({ [STORAGE_KEYS.SETTINGS]: settings });
+    await store.localSet({
+      [STORAGE_KEYS.SETTINGS]: settings,
+      [STORAGE_KEYS.UI_PREFS]: uiPrefs,
+    });
     await store.sessionSet({ [STORAGE_KEYS.SESSION_KEYS]: {} });
   }
+}
+
+export async function loadUiPrefs(
+  localGet?: (key: string) => Promise<Record<string, unknown>>,
+): Promise<UiPrefs> {
+  const getter =
+    localGet ??
+    (typeof chrome !== 'undefined' && chrome.storage?.local
+      ? (k: string) => chrome.storage.local.get(k)
+      : null);
+  if (!getter) return { ...DEFAULT_UI_PREFS };
+  const raw = await getter(STORAGE_KEYS.UI_PREFS);
+  const saved = (raw[STORAGE_KEYS.UI_PREFS] ?? {}) as Partial<UiPrefs>;
+  return { ...DEFAULT_UI_PREFS, ...saved };
 }
 
 export function extractOriginPattern(rawUrl: string): string | null {

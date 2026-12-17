@@ -1,150 +1,11 @@
 import { sha256Hex } from './hash';
+import type { LlmProtocol, LlmProviderPresetId, StructuredOutputMode } from './presets';
+
+export * from './presets';
 
 export type StudyMode = 'en_study' | 'zh_to_en';
-export type LlmProtocol = 'openai-compatible' | 'anthropic' | 'gemini';
-export type StructuredOutputMode =
-  'json_schema' | 'json_object' | 'anthropic_json' | 'gemini_schema';
-
-export type LlmProviderPresetId =
-  | 'openai'
-  | 'deepseek'
-  | 'anthropic'
-  | 'gemini'
-  | 'openrouter'
-  | 'siliconflow'
-  | 'qwen'
-  | 'zhipu'
-  | 'moonshot'
-  | 'ollama'
-  | 'custom';
-
-export interface LlmProviderPreset {
-  readonly id: LlmProviderPresetId;
-  readonly label: string;
-  readonly protocol: LlmProtocol;
-  readonly baseUrl: string;
-  readonly defaultModel: string;
-  readonly structuredMode: StructuredOutputMode;
-  readonly requiresApiKey: boolean;
-  readonly disableThinkingStyle: 'none' | 'deepseek_off' | 'gemini_zero' | 'anthropic_off';
-}
-
-export const LLM_PROVIDER_PRESETS: readonly LlmProviderPreset[] = [
-  {
-    id: 'openai',
-    label: 'OpenAI',
-    protocol: 'openai-compatible',
-    baseUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-4o-mini',
-    structuredMode: 'json_schema',
-    requiresApiKey: true,
-    disableThinkingStyle: 'none',
-  },
-  {
-    id: 'deepseek',
-    label: 'DeepSeek',
-    protocol: 'openai-compatible',
-    baseUrl: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-chat',
-    structuredMode: 'json_object',
-    requiresApiKey: true,
-    disableThinkingStyle: 'deepseek_off',
-  },
-  {
-    id: 'anthropic',
-    label: 'Anthropic Claude',
-    protocol: 'anthropic',
-    baseUrl: 'https://api.anthropic.com/v1',
-    defaultModel: 'claude-haiku-5-5',
-    structuredMode: 'anthropic_json',
-    requiresApiKey: true,
-    disableThinkingStyle: 'anthropic_off',
-  },
-  {
-    id: 'gemini',
-    label: 'Google Gemini',
-    protocol: 'gemini',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    defaultModel: 'gemini-3.5-flash-lite',
-    structuredMode: 'gemini_schema',
-    requiresApiKey: true,
-    disableThinkingStyle: 'gemini_zero',
-  },
-  {
-    id: 'openrouter',
-    label: 'OpenRouter',
-    protocol: 'openai-compatible',
-    baseUrl: 'https://openrouter.ai/api/v1',
-    defaultModel: 'openai/gpt-4o-mini',
-    structuredMode: 'json_object',
-    requiresApiKey: true,
-    disableThinkingStyle: 'none',
-  },
-  {
-    id: 'siliconflow',
-    label: 'SiliconFlow (硅基流动)',
-    protocol: 'openai-compatible',
-    baseUrl: 'https://api.siliconflow.cn/v1',
-    defaultModel: 'deepseek-ai/DeepSeek-V3',
-    structuredMode: 'json_object',
-    requiresApiKey: true,
-    disableThinkingStyle: 'none',
-  },
-  {
-    id: 'qwen',
-    label: 'Qwen DashScope (通义千问)',
-    protocol: 'openai-compatible',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    defaultModel: 'qwen-plus',
-    structuredMode: 'json_object',
-    requiresApiKey: true,
-    disableThinkingStyle: 'none',
-  },
-  {
-    id: 'zhipu',
-    label: 'Zhipu GLM (智谱)',
-    protocol: 'openai-compatible',
-    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-    defaultModel: 'glm-4-flash',
-    structuredMode: 'json_object',
-    requiresApiKey: true,
-    disableThinkingStyle: 'none',
-  },
-  {
-    id: 'moonshot',
-    label: 'Moonshot Kimi',
-    protocol: 'openai-compatible',
-    baseUrl: 'https://api.moonshot.cn/v1',
-    defaultModel: 'moonshot-v1-8k',
-    structuredMode: 'json_object',
-    requiresApiKey: true,
-    disableThinkingStyle: 'none',
-  },
-  {
-    id: 'ollama',
-    label: 'Ollama (本地)',
-    protocol: 'openai-compatible',
-    baseUrl: 'http://localhost:11434/v1',
-    defaultModel: 'qwen2.5:7b',
-    structuredMode: 'json_object',
-    requiresApiKey: false,
-    disableThinkingStyle: 'none',
-  },
-  {
-    id: 'custom',
-    label: 'Custom OpenAI-Compatible',
-    protocol: 'openai-compatible',
-    baseUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-4o-mini',
-    structuredMode: 'json_object',
-    requiresApiKey: true,
-    disableThinkingStyle: 'none',
-  },
-] as const;
-
-export function getPresetById(id: LlmProviderPresetId): LlmProviderPreset {
-  return LLM_PROVIDER_PRESETS.find((p) => p.id === id) ?? LLM_PROVIDER_PRESETS[0]!;
-}
+export type DisplayMode = 'floating' | 'sidepanel';
+export type TriggerPlacement = 'above' | 'below' | 'hidden';
 
 export const LIMITS = {
   MAX_SELECTION_CHARS: 600,
@@ -160,6 +21,7 @@ export const LIMITS = {
 
 export const STORAGE_KEYS = {
   SETTINGS: 'withanki.settings.v1',
+  UI_PREFS: 'withanki.uiPrefs.v1',
   SESSION_KEYS: 'withanki.sessionKeys.v1',
   PENDING_SELECTION: 'withanki.pendingSelection.v1',
   ACTIVE_SELECTIONS: 'withanki.activeSelections.v1',
@@ -241,7 +103,19 @@ export interface AppError {
 
 export type Result<T> = { ok: true; data: T } | { ok: false; error: AppError };
 
-export interface WithAnkiSettings {
+export interface UiPrefs {
+  displayMode: DisplayMode;
+  triggerPlacement: TriggerPlacement;
+  triggerRequireAlt: boolean;
+}
+
+export const DEFAULT_UI_PREFS: UiPrefs = {
+  displayMode: 'floating',
+  triggerPlacement: 'above',
+  triggerRequireAlt: false,
+};
+
+export interface WithAnkiSettings extends UiPrefs {
   presetId: LlmProviderPresetId;
   protocol: LlmProtocol;
   baseUrl: string;
@@ -259,6 +133,7 @@ export interface WithAnkiSettings {
 }
 
 export const DEFAULT_SETTINGS: WithAnkiSettings = {
+  ...DEFAULT_UI_PREFS,
   presetId: 'openai',
   protocol: 'openai-compatible',
   baseUrl: 'https://api.openai.com/v1',
@@ -338,6 +213,7 @@ export interface CompiledNote {
 export interface PendingSelection {
   requestId: number;
   tabId?: number;
+  targetSurface?: DisplayMode;
   sentence: string;
   selectedText: string;
   mode: StudyMode;
@@ -402,14 +278,26 @@ export interface AnkiDupStatus {
 export type RuntimeMessage =
   | {
       type: 'SELECTION_TRIGGER';
-      payload: Omit<PendingSelection, 'requestId' | 'createdAt'>;
+      payload: Omit<PendingSelection, 'requestId' | 'createdAt' | 'targetSurface'>;
+      displayMode?: DisplayMode;
+      fromSubFrame?: boolean;
     }
   | {
       type: 'CACHE_ACTIVE_SELECTION';
-      payload: Omit<PendingSelection, 'requestId' | 'createdAt'>;
+      payload: Omit<PendingSelection, 'requestId' | 'createdAt' | 'targetSurface'>;
     }
   | {
       type: 'CLEAR_ACTIVE_SELECTION';
+    }
+  | {
+      type: 'OPEN_FLOATING_WINDOW';
+      payload?: { anchor: { left: number; top: number; right: number; bottom: number } | null };
+    }
+  | {
+      type: 'OPEN_SIDEPANEL_FROM_FLOAT';
+    }
+  | {
+      type: 'GET_SENDER_TAB_ID';
     }
   | {
       type: 'REFRESH_QUEUE_BADGE';
