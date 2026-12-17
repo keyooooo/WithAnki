@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { analyzeSentence, askFollowup } from '../../src/core/llm-client';
+import { analyzeSentence, askFollowup, stripJsonFences } from '../../src/core/llm-client';
 import { DEFAULT_SETTINGS, type WithAnkiSettings } from '../../src/shared/contracts';
 
 function makeSettings(overrides: Partial<WithAnkiSettings> = {}): WithAnkiSettings {
@@ -221,5 +221,114 @@ describe('LLM multi-provider client, repair cap, Ollama 403, and follow-up limit
     expect(sentBody.max_tokens).toBe(300);
     // 1 system + 2 context + 6 trimmed history + 1 new question = 10
     expect(sentBody.messages).toHaveLength(10);
+  });
+
+  it('strips <think> blocks with braces and surrounding prose when extracting JSON', () => {
+    const raw =
+      '<think>Check schema {tr, gr} carefully.</think>\nHere is the result:\n```json\n{"tr":"下班后：学习电吉他并循环播放独立和摇滚乐队。","gr":"动名词并列"}\n```\nDone {ok}.';
+    const extracted = stripJsonFences(raw);
+    expect(JSON.parse(extracted)).toEqual({
+      tr: '下班后：学习电吉他并循环播放独立和摇滚乐队。',
+      gr: '动名词并列',
+    });
+  });
+
+  it('uses compact JSON example + >= 2048 max_tokens for DeepSeek json_object and recovers from empty/truncated attempt 1', async () => {
+    const capturedBodies: Array<Record<string, unknown>> = [];
+    const validPayload = JSON.stringify({
+      tr: '下班后：学习电吉他并循环播放独立和摇滚乐队。',
+      gr: '现在分词/动名词短语并列描述业余爱好。',
+      items: [
+        {
+          k: 'off the clock',
+          pos: 'phr.',
+          m: '下班后；工作之余',
+          sp: [{ t: 'Off the Clock', n: 1 }],
+          ex: '常指非工作时间',
+        },
+        {
+          k: 'loop',
+          pos: 'v.',
+          m: '单曲循环；循环播放',
+          sp: [{ t: 'looping', n: 1 }],
+          ex: '此处指反复听某类乐队',
+        },
+      ],
+      clz: null,
+    });
+
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      capturedBodies.push(parsed);
+      if (capturedBodies.length === 1) {
+        // Simulate DeepSeek json_object whitespace-only empty response bug
+        return new Response(
+          JSON.stringify({
+            choices: [{ finish_reason: 'stop', message: { content: '   \n  ' } }],
+            usage: { prompt_tokens: 180, completion_tokens: 12 },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ finish_reason: 'stop', message: { content: validPayload } }],
+          usage: { prompt_tokens: 210, completion_tokens: 160 },
+        }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+
+    const res = await analyzeSentence({
+      mode: 'en_study',
+      text: 'Off the Clock: Learning electric guitar and looping indie & rock bands.',
+      settings: makeSettings({
+        presetId: 'deepseek',
+        baseUrl: 'https://api.deepseek.com/v1',
+        model: 'deepseek-flash',
+        structuredMode: 'json_object',
+      }),
+      fetchImpl: fetchMock,
+    });
+
+    expect(res.ok).toBe(true);
+    expect(capturedBodies).toHaveLength(2);
+    // Attempt 1: high ceiling max_tokens, compact example (no verbose raw JSON Schema anyOf)
+    expect(Number(capturedBodies[0]?.max_tokens)).toBeGreaterThanOrEqual(2048);
+    expect(capturedBodies[0]?.response_format).toEqual({ type: 'json_object' });
+    const firstUserMsg = JSON.stringify(capturedBodies[0]?.messages);
+    expect(firstUserMsg).toContain('JSON example');
+    expect(firstUserMsg).not.toContain('additionalProperties');
+
+    // Attempt 2: after empty json_object response, omits response_format and does NOT send empty assistant msg
+    expect(capturedBodies[1]?.response_format).toBeUndefined();
+    const secondMsgs = capturedBodies[1]?.messages as Array<{ role: string; content: string }>;
+    expect(secondMsgs.some((m) => m.role === 'assistant')).toBe(false);
+  });
+
+  it('surfaces finish_reason=length diagnostic detail when both attempts are truncated', async () => {
+    const fetchMock = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          choices: [{ finish_reason: 'length', message: { content: '{"tr":"截断的JSON' } }],
+          usage: { prompt_tokens: 200, completion_tokens: 2048 },
+        }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+
+    const res = await analyzeSentence({
+      mode: 'en_study',
+      text: 'Off the Clock: Learning electric guitar and looping indie & rock bands.',
+      settings: makeSettings({ presetId: 'deepseek', structuredMode: 'json_object' }),
+      fetchImpl: fetchMock,
+    });
+
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error.code).toBe('LLM_SCHEMA_INVALID');
+      expect(res.error.message).toContain('截断');
+      expect(res.error.detail).toContain('finish_reason=length');
+    }
   });
 });

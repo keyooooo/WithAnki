@@ -1,15 +1,62 @@
 import type { EnStudyLlmPayload, Result, ZhToEnLlmPayload } from '../shared/contracts';
 
-export function stripJsonFences(raw: string): string {
-  const trimmed = raw.trim();
-  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  if (fenced?.[1]) return fenced[1].trim();
-  const firstBrace = trimmed.indexOf('{');
-  const lastBrace = trimmed.lastIndexOf('}');
-  if (firstBrace !== -1 && lastBrace > firstBrace) {
-    return trimmed.slice(firstBrace, lastBrace + 1);
+function extractBalancedJsonObject(text: string): string | null {
+  let firstCandidate: string | null = null;
+  let start = -1;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === '}' && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start !== -1) {
+        const candidate = text.slice(start, i + 1);
+        if (!firstCandidate) firstCandidate = candidate;
+        try {
+          JSON.parse(candidate);
+          return candidate;
+        } catch {
+          start = -1;
+        }
+      }
+    }
   }
-  return trimmed;
+  return firstCandidate;
+}
+
+export function stripJsonFences(raw: string): string {
+  // Strip chain-of-thought blocks (e.g. reasoning models emitting <think>...</think>) first.
+  const withoutThink = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think>[\s\S]*$/gi, '')
+    .trim();
+
+  const fenced = withoutThink.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) {
+    const inner = fenced[1].trim();
+    return extractBalancedJsonObject(inner) ?? inner;
+  }
+
+  return extractBalancedJsonObject(withoutThink) ?? withoutThink;
 }
 
 export function isRecord(v: unknown): v is Record<string, unknown> {
@@ -17,9 +64,14 @@ export function isRecord(v: unknown): v is Record<string, unknown> {
 }
 
 function parseSpans(raw: unknown): { t: string; n: number }[] | null {
-  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const list = Array.isArray(raw) ? raw : isRecord(raw) || typeof raw === 'string' ? [raw] : null;
+  if (!list || list.length === 0) return null;
   const out: { t: string; n: number }[] = [];
-  for (const item of raw) {
+  for (const item of list) {
+    if (typeof item === 'string' && item.trim()) {
+      out.push({ t: item.trim(), n: 1 });
+      continue;
+    }
     if (!isRecord(item) || typeof item.t !== 'string' || !item.t.trim()) return null;
     const n = typeof item.n === 'number' && Number.isInteger(item.n) && item.n >= 1 ? item.n : 1;
     out.push({ t: item.t, n });

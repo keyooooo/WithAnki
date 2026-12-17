@@ -6,6 +6,14 @@ export const EN_STUDY_SYSTEM_PROMPT =
 export const ZH_TO_EN_SYSTEM_PROMPT =
   'Convert the Chinese expression into natural, idiomatic native English. Output ONLY valid JSON matching schema. Keep en natural and concise; alt optional second register; reg in casual|neutral|formal; nu in concise Simplified Chinese explaining native nuance; hl 1-3 key exact substrings from en with 1-based occurrence n and brief Chinese meaning m. No HTML.';
 
+// Compact JSON examples for json_object / Anthropic providers (~70% fewer tokens than raw JSON Schema
+// and conforms to DeepSeek's json_object requirement for a concrete JSON example).
+export const EN_STUDY_JSON_EXAMPLE =
+  '{"tr":"中文译文","gr":"一句核心语法","items":[{"k":"词形","pos":"n./v./phr.","m":"语境义","sp":[{"t":"原文精确片段","n":1}],"ex":"极简注"}],"clz":{"sp":[{"t":"原文精确片段","n":1}],"h":"提示","r":"语法规则"}}';
+
+export const ZH_TO_EN_JSON_EXAMPLE =
+  '{"en":"Natural English","alt":"可选替代说法","reg":"neutral","nu":"母语表达解析","hl":[{"t":"en中精确短语","n":1,"m":"中文义"}]}';
+
 export const EN_STUDY_JSON_SCHEMA = {
   type: 'object',
   additionalProperties: false,
