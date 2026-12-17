@@ -218,13 +218,21 @@ export function App({ deps, floating }: AppProps) {
             )}
 
             {session.status === 'repairing' && (
-              <div class="banner warn">检测到片段定位偏差，正在执行最多 1 次定向修复...</div>
+              <div class="banner warn">检测到输出格式或片段偏差，正在自动执行 1 次定向修复...</div>
             )}
 
             {session.error && (
               <div class="banner err">
                 <div style="font-weight:700;margin-bottom:4px;">[{session.error.code}]</div>
                 <div>{session.error.message}</div>
+                {session.error.detail && (
+                  <div
+                    class="muted"
+                    style="margin-top:4px;word-break:break-all;color:inherit;opacity:0.85;"
+                  >
+                    {session.error.detail}
+                  </div>
+                )}
                 {session.error.code === 'LLM_ORIGIN_FORBIDDEN' && (
                   <div style="margin-top:8px;">
                     <div class="code-box" style="margin-bottom:6px;">

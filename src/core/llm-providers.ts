@@ -6,6 +6,8 @@ export type FetchLike = typeof fetch;
 export interface RawLlmResponse {
   text: string;
   usage: TokenUsage;
+  finishReason?: string;
+  hasReasoningOnly?: boolean;
 }
 
 export function isLocalUrl(url: string): boolean {
@@ -52,12 +54,22 @@ export async function callProviderRaw(opts: {
   messages: readonly { role: 'user' | 'assistant'; content: string }[];
   schema?: object;
   schemaName?: string;
+  omitResponseFormat?: boolean;
   maxTokens: number;
   signal?: AbortSignal;
   fetchImpl: FetchLike;
 }): Promise<Result<RawLlmResponse>> {
-  const { settings, systemPrompt, messages, schema, schemaName, maxTokens, signal, fetchImpl } =
-    opts;
+  const {
+    settings,
+    systemPrompt,
+    messages,
+    schema,
+    schemaName,
+    omitResponseFormat,
+    maxTokens,
+    signal,
+    fetchImpl,
+  } = opts;
   const baseUrl = settings.baseUrl.replace(/\/+$/, '');
   const apiKey = settings.apiKey.trim();
 
@@ -130,7 +142,7 @@ export async function callProviderRaw(opts: {
         ...messages.map((m) => ({ role: m.role, content: m.content })),
       ],
     };
-    if (schema) {
+    if (schema && !omitResponseFormat) {
       body.response_format =
         settings.structuredMode === 'json_schema'
           ? {
@@ -193,6 +205,7 @@ function parseProviderResponse(
     return {
       text: textBlock?.text ?? '',
       usage: { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens },
+      finishReason: typeof json.stop_reason === 'string' ? json.stop_reason : undefined,
     };
   }
 
@@ -213,22 +226,39 @@ function parseProviderResponse(
     return {
       text: textPart?.text ?? '',
       usage: { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens },
+      finishReason:
+        isRecord(first) && typeof first.finishReason === 'string' ? first.finishReason : undefined,
     };
   }
 
   const choices = Array.isArray(json.choices) ? json.choices : [];
   const firstChoice = choices[0];
-  const msgContent =
-    isRecord(firstChoice) &&
-    isRecord(firstChoice.message) &&
-    typeof firstChoice.message.content === 'string'
-      ? firstChoice.message.content
-      : '';
+  let msgContent = '';
+  let hasReasoningOnly = false;
+  if (isRecord(firstChoice) && isRecord(firstChoice.message)) {
+    const rawContent = firstChoice.message.content;
+    if (typeof rawContent === 'string') {
+      msgContent = rawContent;
+    } else if (Array.isArray(rawContent)) {
+      msgContent = rawContent
+        .map((p) => (isRecord(p) && typeof p.text === 'string' ? p.text : ''))
+        .join('');
+    }
+    const rc = firstChoice.message.reasoning_content;
+    if (!msgContent.trim() && typeof rc === 'string' && rc.trim().length > 0) {
+      hasReasoningOnly = true;
+    }
+  }
   const u = isRecord(json.usage) ? json.usage : {};
   const promptTokens = typeof u.prompt_tokens === 'number' ? u.prompt_tokens : 0;
   const completionTokens = typeof u.completion_tokens === 'number' ? u.completion_tokens : 0;
   return {
     text: msgContent,
     usage: { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens },
+    finishReason:
+      isRecord(firstChoice) && typeof firstChoice.finish_reason === 'string'
+        ? firstChoice.finish_reason
+        : undefined,
+    hasReasoningOnly,
   };
 }
