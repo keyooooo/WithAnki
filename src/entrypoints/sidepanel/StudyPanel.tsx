@@ -1,3 +1,4 @@
+import { useState } from 'preact/hooks';
 import type { CompiledVocabEntry } from '../../core/compiler';
 import type {
   AnkiDupStatus,
@@ -23,6 +24,8 @@ interface StudyPanelProps {
 }
 
 export function StudyPanel(props: StudyPanelProps) {
+  const [quoteExpanded, setQuoteExpanded] = useState(false);
+  const isLongQuote = props.sentence.length > 95;
   const selectedCount =
     props.vocabEntries.filter((e) => props.checkedIds[vocabCheckKey(e.itemIndex)]).length +
     (props.clozeNote && props.checkedIds[CLOZE_CHECK_KEY] ? 1 : 0);
@@ -30,9 +33,31 @@ export function StudyPanel(props: StudyPanelProps) {
   return (
     <>
       <div class="card">
-        <div class="muted">原句</div>
-        <div style="font-size:15px;font-weight:600;margin:4px 0 8px;">{props.sentence}</div>
-        <div style="margin-bottom:6px;">{props.payload.tr}</div>
+        <div class="quote-block">
+          <div class="between" style="margin-bottom:2px;">
+            <span class="muted">原句</span>
+            <div class="row">
+              {isLongQuote && (
+                <button type="button" class="link-btn" onClick={() => setQuoteExpanded((v) => !v)}>
+                  {quoteExpanded ? '收起' : '展开'}
+                </button>
+              )}
+              <button
+                type="button"
+                class="link-btn"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(props.sentence).catch(() => {});
+                }}
+              >
+                复制
+              </button>
+            </div>
+          </div>
+          <div class={`quote-text ${isLongQuote && !quoteExpanded ? 'clamped' : ''}`}>
+            {props.sentence}
+          </div>
+        </div>
+        <div style="margin-bottom:5px;">{props.payload.tr}</div>
         <div class="muted">句法骨架：{props.payload.gr}</div>
       </div>
 

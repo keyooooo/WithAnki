@@ -1,3 +1,4 @@
+import { useState } from 'preact/hooks';
 import type { CompiledPhraseEntry } from '../../core/compiler';
 import type { CompiledNote, FollowupTurn, ZhToEnLlmPayload } from '../../shared/contracts';
 import { FollowupBox } from './FollowupBox';
@@ -18,15 +19,27 @@ interface ZhToEnPanelProps {
 }
 
 export function ZhToEnPanel(props: ZhToEnPanelProps) {
+  const [quoteExpanded, setQuoteExpanded] = useState(false);
+  const isLongQuote = props.chineseSentence.length > 48;
+
   return (
     <>
       <div class="card">
-        <div class="between" style="margin-bottom:4px;">
-          <span class="muted">原中文表达</span>
-          <span class="pill">{props.payload.reg}</span>
-        </div>
-        <div style="font-size:15px;font-weight:600;margin-bottom:10px;">
-          {props.chineseSentence}
+        <div class="quote-block">
+          <div class="between" style="margin-bottom:2px;">
+            <span class="muted">原中文表达</span>
+            <div class="row">
+              <span class="pill">{props.payload.reg}</span>
+              {isLongQuote && (
+                <button type="button" class="link-btn" onClick={() => setQuoteExpanded((v) => !v)}>
+                  {quoteExpanded ? '收起' : '展开'}
+                </button>
+              )}
+            </div>
+          </div>
+          <div class={`quote-text ${isLongQuote && !quoteExpanded ? 'clamped' : ''}`}>
+            {props.chineseSentence}
+          </div>
         </div>
 
         <div class="field-group" style="margin-bottom:8px;">
