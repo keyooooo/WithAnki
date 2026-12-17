@@ -162,6 +162,7 @@ export const STORAGE_KEYS = {
   SETTINGS: 'withanki.settings.v1',
   SESSION_KEYS: 'withanki.sessionKeys.v1',
   PENDING_SELECTION: 'withanki.pendingSelection.v1',
+  ACTIVE_SELECTIONS: 'withanki.activeSelections.v1',
   SESSION_SNAPSHOT: 'withanki.sessionSnapshot.v1',
   OFFLINE_QUEUE: 'withanki.offlineQueue.v1',
   DIAGNOSTICS: 'withanki.diagnostics.v1',
@@ -406,6 +407,12 @@ export type RuntimeMessage =
   | {
       type: 'CACHE_ACTIVE_SELECTION';
       payload: Omit<PendingSelection, 'requestId' | 'createdAt'>;
+    }
+  | {
+      type: 'CLEAR_ACTIVE_SELECTION';
+    }
+  | {
+      type: 'REFRESH_QUEUE_BADGE';
     }
   | {
       type: 'ANKI_TEST_AND_AUTHORIZE';
