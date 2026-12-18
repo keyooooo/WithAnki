@@ -9,9 +9,9 @@
 
 ## 2. 单一来源（SSOT）与模块边界
 
-- `src/shared/contracts.ts`：配置、11 家 LLM 预设、消息协议、稳定错误码 `ErrorCode`、Note Type 字段常量与 SHA-256 键公式的唯一事实来源。
-- `src/shared/prompts.ts` & `src/shared/templates.ts`：低 Token 提示词/JSON Schema 与 3 套零 JS Anki 模板定义。
-- `src/core/`：纯逻辑与外部客户端（`sentence.ts`、`compiler.ts`、`llm-client.ts`、`llm-providers.ts`、`llm-validation.ts`、`anki-client.ts`、`tts-client.ts`、`dict-client.ts`、`queue-store.ts`、`import-orchestrator.ts`、`settings-store.ts`、`diagnostics.ts`）。
+- `src/shared/contracts.ts` & `src/shared/presets.ts`：配置、11 家 LLM 预设、消息协议、稳定错误码 `ErrorCode`、Note Type 字段常量与 SHA-256 键公式的唯一事实来源。
+- `src/shared/prompts.ts` & `src/shared/templates.ts`：低 Token 提示词/JSON Schema/紧凑示例与 3 套零 JS Anki 模板定义。
+- `src/core/`：纯逻辑与外部客户端（`sentence.ts`、`compiler.ts`、`llm-client.ts`、`llm-providers.ts`、`llm-validation.ts`、`anki-client.ts`、`tts-client.ts`、`dict-client.ts`、`queue-store.ts`、`import-orchestrator.ts`、`settings-store.ts`、`diagnostics.ts`、`floating-layout.ts`、`floating-overlay.ts`、`routing-guards.ts`、`background-rpc.ts`）。
 - `src/entrypoints/`：
   - `content.ts`：零框架 Vanilla TS + Shadow DOM，不含密钥、不直连 `localhost`。
   - `background.ts`：同步首行 `chrome.sidePanel.open({ windowId })`、`pendingSelection` 落盘、`IMPORT_BATCH` 完整编排、AnkiConnect/Azure/Dict 代理。

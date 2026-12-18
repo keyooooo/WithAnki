@@ -1,80 +1,73 @@
 # WithAnki
 
-轻量、低 Token 消耗的 Chrome MV3 英语学习扩展：在网页选中英文长难句学习生词与语法，或选中中文表达转为地道 Native English，一键生成零 JS 跨端模板导入 Anki。
+WithAnki 是一个面向英语学习的 Chrome 浏览器扩展，用来把网页里遇到的英语句子和中文表达整理成可直接复习的 Anki 卡片。选中英文长难句时，它提取生词、搭配和语法结构；选中中文句子时，它转成自然的英文表达并附上地道用法说明。
 
-## 核心特性
+扩展构建后的总体积约 **150 KB**（不含重型依赖和调试文件），每次查句只调用一次大模型即可产出全部卡片内容，不运行多轮循环，日常 API 开销更可控。
 
-- **极小体积**：WXT + Preact（剔除 `preact/compat`）+ 零框架 Content Script + 零重型 AI/TTS SDK，正式构建总产物仅约 **123 KB**（硬门禁 ≤ 250 KB、0 `.wasm`、0 `.map`）。
-- **低 Token、低幻觉流水线**：采用「单次 Structured Output（关 Thinking、极简英文指令）+ 确定性区间编译器 + 异常路径至多 1 次自纠」，严禁 LLM 裸写 HTML / 字符下标 / Cloze 括号；常规短句约 450–650 入 / 200–350 出 tokens，默认不跑多轮 Agent，按需追问最多保留 3 轮（`max_tokens: 300`）。
-- **双向模式自动切换**：
-  - **英文挖句（`en_study`）**：自动向前后补齐完整英语句（避开 `Dr.`/`U.S.`/`e.g.`/`3.14` 误断句），提取生词/不连续搭配 + 句法骨架 + 可选 1 条语法 Cloze 挖空，支持后置异步 Anki 查重与单词 IPA 音标补齐。
-  - **中译地道英文（`zh_to_en`）**：选中中文句子自动生成自然 Native English + 可选替换语域（`casual`/`neutral`/`formal`）+ 母语表达解析，生成「正面中文 → 背面地道英文 + 英文发音」主动回忆卡，还可选配将句中地道短语拆成同句共享语音的原子生词卡。
-- **3 套固定版本化零 JS Anki 模板**：
-  - `WithAnki_TSC_v1`：生词 / 熟词僻义 / 不连续短语识别卡（`TargetKey = lemma | #hash6` 同句防重、跨句支持熟词僻义）。
-  - `WithAnki_GrammarCloze_v1`：独立 Cloze 模板（`isCloze: true`），专攻倒装/虚拟语气/固定搭配。
-  - `WithAnki_ZhToEn_v1`：中译地道英文主动回忆卡。
-  - 全套模板零 `<script>`、双类名暗黑模式（`.nightMode` + `.night_mode`）、背面 `<details>` 折叠解析（`<summary>` 点击高度 ≥ 44px）。
-- **整句准确发音（双层 TTS）**：
-  - 主力推荐 **Azure Neural TTS F0 免费 REST API**（每月 50 万字符免费、零 SDK 体积、同句多卡共享 1 份 MP3、桌面与移动端发音完全一致）；
-  - 未配置 Azure Key 或断网时自动降级到 Anki 模板原生 `{{tts en_US}}`。
-- **主流大模型 API 预设全覆盖**：内置 OpenAI、DeepSeek、Anthropic Claude、Google Gemini、OpenRouter、SiliconFlow（硅基流动）、通义千问 DashScope、智谱 GLM、Moonshot Kimi、本地 Ollama 与自定义 OpenAI 兼容中转（BYOK，支持仅存内存高敏模式）。
-- **离线容错**：桌面端 Anki 未运行时自动转入 `chrome.storage.local` 离线待同步队列，打开 Anki 后一键补推并统一补全音频。
+## 功能概览
+
+- **双向学习模式**：根据选中文本自动识别「英文挖句」或「中译英文」。英文挖句会补全整句、拆出生词卡和可选的语法挖空卡；中译英文会生成「正面中文、背面地道英文与语音」的主动回忆卡，也支持把句中实用短语拆成独立生词卡。
+- **页内悬浮窗与按钮避让**：在普通网页划选文本时，悬浮按钮默认出现在选区上方，避开 Read Frog 等划词插件的底部工具条。触发后会在当前网页内弹出可拖拽的悬浮窗，不挤压网页排版；需要时也可以一键切回浏览器右侧边栏。
+- **3 套纯 HTML/CSS Anki 模板**：内置生词识别、语法挖空（Cloze）和中译英 3 套固定模板，不含 JavaScript 脚本，兼容桌面端、AnkiDroid 与 AnkiMobile 的浅色和暗黑模式，也不覆盖你后续自定义的样式。
+- **双层整句发音**：支持接入免费的 Azure 神经语音服务（F0 免费层，每月 50 万字符额度），同一句子拆出的多张卡片共享一份 MP3；未配置或离线时自动回退到 Anki 原生 `{{tts en_US}}`。
+- **自带 API Key**：内置 OpenAI、DeepSeek、Claude、Gemini、本地 Ollama 等 11 项大模型预设，支持「仅存内存」高敏模式。
+- **离线待同步队列**：桌面端 Anki 未启动时，待导入卡片会暂存在本地，打开 Anki 后再一键补推。
+
+更完整的安装配置、服务商参数和问题排查见 [使用与配置指南](docs/guide.md)；关于低 Token 流水线、模板字段与安全隔离的设计细节见 [架构与设计说明](docs/architecture.md)，立项阶段的选型对比保留在 [前期技术调研报告](docs/research/2026-12-17-browser-llm-anki-english-tool.md)。
 
 ## 快速开始
 
-### 1. 构建与加载到 Chrome / Edge
+### 1. 构建并加载扩展
 
-需要 Node.js ≥ 22 与 pnpm 10+：
+环境需要 Node.js 22 及以上版本，以及 pnpm 10+。在仓库根目录执行：
 
 ```bash
 pnpm install
-pnpm check   # 运行 typecheck + biome lint + vitest + wxt build + 250KB 体积门禁
+pnpm check
 ```
 
-1. 打开 `chrome://extensions/` 并开启右上角 **开发者模式**；
-2. 点击 **加载已解压的扩展程序**，选择 `.output/chrome-mv3` 目录。
+命令会依次完成类型检查、Biome 代码校验、单元测试、Chrome 扩展构建和 250 KB 包体检查。完成后：
 
-### 2. 配置 AnkiConnect（一次性）
+1. 在 Chrome 或 Edge 地址栏打开 `chrome://extensions/`，开启右上角的 **开发者模式**。
+2. 点击 **加载已解压的扩展程序**，选择项目里的 `.output/chrome-mv3` 目录。
 
-1. 在桌面端 Anki 中安装插件 **AnkiConnect**（插件代码：`2055492159`）并重启 Anki；
-2. 打开 WithAnki 侧边栏 → **设置** → 点击 **授权并测试 AnkiConnect（自动建模板）**；
-3. 在 Anki 弹出的授权窗口点击允许，扩展会自动创建 3 套固定零 JS 模板（不会覆盖你后续自定义的模板 CSS）。
+### 2. 连接桌面端 Anki
 
-### 3. 配置大模型与 TTS
+1. 在桌面端 Anki 安装 **AnkiConnect** 插件（插件代码 `2055492159`）后重启 Anki。
+2. 点击浏览器工具栏上的 WithAnki 图标打开面板，进入 **设置**，点击 **授权并测试 AnkiConnect（自动建模板）**。
+3. 在 Anki 弹出的提示框中允许连接。测试通过后，扩展会自动建好 3 套模板，目标牌组默认为 `WithAnki::English`。
 
-- **LLM API**：在设置中选择任意预设填入 API Key 即可；若使用本地 **Ollama**，启动前请放行本扩展 Origin（设置页提供一键复制命令）：
-  ```bash
-  OLLAMA_ORIGINS="chrome-extension://<你的扩展ID>" ollama serve
-  ```
-- **TTS 语音**：
-  - 推荐申请免费的 **Azure AI Speech F0**（50 万字符/月免费）填入 Region 与 Key，整句上下文异读词（如 `read` / `live` / `record`）发音最准且全端一致；
-  - **Linux 桌面端特别提醒**：Anki 官方在 Linux 桌面端默认不带内置 `{{tts}}` 语音。若不想配置 Azure 且需在 Linux 桌面听发音，请在 Anki 安装官方手册推荐的 TTS 插件（代码 `391644525`）。
+### 3. 填入大模型与语音配置
+
+在 **设置** 中选择常用的大模型预设，填写对应的 API Key 后点击 **保存并申请权限**。如果使用本地 Ollama，启动前需要允许当前扩展跨域访问（放行扩展 Origin，否则会被 403 拒绝），设置页内提供了带当前扩展 ID 的一键复制命令：
+
+```bash
+OLLAMA_ORIGINS="chrome-extension://<你的扩展 ID>" ollama serve
+```
+
+需要更自然的整句发音时，可以在设置里补充 Azure Speech 的 Region 和 Key；暂不配置则会直接回退到 Anki 原生语音。Linux 桌面端 Anki 默认没有内置语音引擎，安装方式见 [使用与配置指南](docs/guide.md#配置整句发音)。
 
 ### 4. 日常使用
 
-- **普通网页 / iframe（默认页内悬浮窗，不挤压网页）**：
-  - 鼠标选中英文或中文句子，默认在**选区上方**弹出小巧的 `Anki` 浮条（主动避开 Read Frog 等插件的底部划词栏），点击或按 `Alt+A` 弹出可拖动、可固定（`📌`）的页内悬浮窗；
-  - 固定悬浮窗后，再次划选新句子会在原窗口内无缝刷新，无需反复开关；点击标题栏 `◫` 可随时切到右侧边栏；
-  - 可在 **设置** 中切换「页内悬浮窗口 / 右侧边栏」、调整悬浮按钮位置（选区上方 / 下方 / 隐藏）或开启「仅按住 `Alt` 划词显示」零打扰模式；
-- **Chrome 内置 PDF 阅读器**：选中文本后右键选择 **「用 WithAnki 学习选中内容」**（自动在侧边栏打开）；
-- **手动输入**：直接点击浏览器工具栏扩展图标打开侧边栏，粘贴任意英文或中文句子分析。
+- **普通网页与内嵌页面（iframe）**：划选英文或中文句子，点击选区上方的 `Anki` 按钮或按 `Alt+A` 即可在页内悬浮窗查看解析并导入。点亮标题栏的 `📌` 固定窗口后，继续划选新句子会在原窗口里自动更新；点击 `◫` 可随时切回右侧边栏。
+- **Chrome 内置 PDF 阅读器与受限页面**：选中文本后右键选择 **「用 WithAnki 学习选中内容」**，扩展会自动把选区带入右侧边栏。
+- **手动粘贴**：直接点击工具栏扩展图标打开侧边栏，粘贴任意英文或中文文本分析。
 
-## 常用开发命令
+界面形态（悬浮窗或侧边栏）、划词按钮位置（上方、下方或隐藏）以及「仅按住 `Alt` 键划词显示」模式都可以在设置页调整。
 
-```bash
-pnpm dev         # 开发模式（热重载）
-pnpm typecheck   # TypeScript 严格类型检查
-pnpm lint        # Biome 静态检查与格式校验
-pnpm test        # Vitest 全部单测与 UI 集成测试
-pnpm build       # 构建生产版 Chrome MV3 扩展 (.output/chrome-mv3)
-pnpm check:size  # 校验总产物 <= 250 KB、0 .wasm、0 .map 与必含图标
-pnpm check       # 全量门禁（以上全部按序执行）
-```
+## 开发命令
 
-## 文档与架构
+参与开发或二次定制前，建议先读一遍 [开发约定与架构红线](AGENTS.md)。日常常用命令如下：
 
-- 深度调研报告：[docs/research/2026-12-17-browser-llm-anki-english-tool.md](docs/research/2026-12-17-browser-llm-anki-english-tool.md)
-- 开发者约束与架构契约：[AGENTS.md](AGENTS.md)
+| 命令 | 用途 |
+| --- | --- |
+| `pnpm dev` | 启动 WXT 开发模式（支持热重载） |
+| `pnpm typecheck` | 运行 TypeScript 严格类型检查 |
+| `pnpm lint` | 运行 Biome 格式与静态检查（自动修复用 `pnpm lint:fix`） |
+| `pnpm test` | 运行 Vitest 全量单元测试与界面集成测试 |
+| `pnpm build` | 构建生产版 Chrome MV3 扩展到 `.output/chrome-mv3` |
+| `pnpm check:size` | 校验包体 ≤ 250 KB、零 `.wasm`、零 `.map` 且图标齐全 |
+| `pnpm check` | 按顺序执行 `typecheck`、`lint`、`test`、`build` 和 `check:size` 全部门禁 |
 
 ## License
 
