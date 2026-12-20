@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import type { CompiledVocabEntry } from '../../core/compiler';
 import type {
   AnkiDupStatus,
+  CardTemplateMode,
   CompiledNote,
   EnStudyLlmPayload,
   FollowupTurn,
@@ -11,15 +12,18 @@ import { CLOZE_CHECK_KEY, vocabCheckKey } from './session-bridge';
 
 interface StudyPanelProps {
   sentence: string;
+  cardMode: CardTemplateMode;
   payload: EnStudyLlmPayload;
   vocabEntries: CompiledVocabEntry[];
   clozeNote: CompiledNote | null;
   checkedIds: Record<string, boolean>;
+  speakCards: Readonly<Record<number, boolean>>;
   dupStatuses: Record<string, AnkiDupStatus>;
   followups: FollowupTurn[];
   followupBusy: boolean;
   onToggleNote: (checkKey: string) => void;
   onSetNotesChecked: (keys: readonly string[], checked: boolean) => void;
+  onToggleSpeakCard: (itemIndex: number, currentEnabled: boolean) => void;
   onUpdateMeaning: (itemIndex: number, meaning: string) => void;
   onAskFollowup: (question: string) => void;
 }
@@ -34,6 +38,7 @@ export function StudyPanel(props: StudyPanelProps) {
     return () => window.clearTimeout(t);
   }, [copied]);
 
+  const isSpeakMode = props.cardMode !== 'classic';
   const isLongQuote = props.sentence.length > 95;
   const allKeys = [
     ...props.vocabEntries.map((e) => vocabCheckKey(e.itemIndex)),
@@ -73,13 +78,18 @@ export function StudyPanel(props: StudyPanelProps) {
           </div>
         </div>
         <div style="margin-bottom:5px;">{props.payload.tr}</div>
-        <div class="muted">句法：{props.payload.gr}</div>
+        {props.payload.gr && (
+          <div class="muted">
+            {isSpeakMode ? '语境：' : '句法：'}
+            {props.payload.gr}
+          </div>
+        )}
       </div>
 
       <div class="card">
         <div class="between" style="margin-bottom:6px;">
           <div class="row">
-            <strong>候选卡片</strong>
+            <strong>{isSpeakMode ? '口语语块' : '候选卡片'}</strong>
             <span class="muted">
               {selectedCount}/{allKeys.length}
             </span>
@@ -102,6 +112,14 @@ export function StudyPanel(props: StudyPanelProps) {
             const dup = props.dupStatuses[note.label.toLowerCase()];
             const checkKey = vocabCheckKey(itemIndex);
             const isChecked = Boolean(props.checkedIds[checkKey]);
+            const soundMeta = isSpeakMode ? note.fields.SoundTip : note.fields.IPA_POS;
+            const speakEnabled = Boolean(note.fields.SpeakPrompt);
+            const canEnableSpeak = Boolean(item?.spkZh?.trim() || props.payload.tr.trim());
+            const spokenPreview = note.fields.SpokenPlain ?? item?.spk ?? '';
+            const showSpokenLine = Boolean(
+              spokenPreview && (spokenPreview !== props.sentence || speakEnabled),
+            );
+
             return (
               <div class="item-row" key={checkKey}>
                 <div class="between">
@@ -112,9 +130,21 @@ export function StudyPanel(props: StudyPanelProps) {
                       onChange={() => props.onToggleNote(checkKey)}
                     />
                     <strong>{note.label}</strong>
-                    {note.fields.IPA_POS && <span class="muted">{note.fields.IPA_POS}</span>}
+                    {soundMeta && <span class="muted">{soundMeta}</span>}
                   </label>
                   <div class="row">
+                    {isSpeakMode && (
+                      <button
+                        type="button"
+                        class={`chip-toggle ${speakEnabled ? 'on' : ''}`}
+                        aria-pressed={speakEnabled}
+                        disabled={!speakEnabled && !canEnableSpeak}
+                        title="开启后将自动生成 Card 2 场景开口卡（隔天提醒开口说）"
+                        onClick={() => props.onToggleSpeakCard(itemIndex, speakEnabled)}
+                      >
+                        {speakEnabled ? '✓ 含开口卡' : '+ 开口卡'}
+                      </button>
+                    )}
                     {dup?.sameSentenceExists && <span class="pill warn">同句已入库</span>}
                     {!dup?.sameSentenceExists && dup?.otherSentenceExists && (
                       <span class="pill ok">他句已在库（熟词僻义可勾）</span>
@@ -126,11 +156,26 @@ export function StudyPanel(props: StudyPanelProps) {
                   class="inline-edit"
                   aria-label={`释义 ${note.label}`}
                   title="点击可直接修改释义"
-                  value={item?.m ?? note.fields.MeaningContext}
+                  value={item?.m ?? note.fields.MeaningSimple ?? note.fields.MeaningContext ?? ''}
                   onInput={(e) =>
                     props.onUpdateMeaning(itemIndex, (e.target as HTMLInputElement).value)
                   }
                 />
+                {isSpeakMode && (showSpokenLine || speakEnabled) && (
+                  <div class="echo-row">
+                    {showSpokenLine && (
+                      <div>
+                        <span class="muted">口语：</span>
+                        {spokenPreview}
+                      </div>
+                    )}
+                    {speakEnabled && note.fields.SpeakPrompt && (
+                      <div class="muted" style={showSpokenLine ? 'margin-top:2px;' : undefined}>
+                        开口意图：{note.fields.SpeakPrompt}
+                      </div>
+                    )}
+                  </div>
+                )}
                 {item?.ex && (
                   <div class="muted" style="margin-left:24px;">
                     {item.ex}
@@ -161,7 +206,7 @@ export function StudyPanel(props: StudyPanelProps) {
 
       <FollowupBox
         hint="按需追问（最多保留 3 轮）"
-        placeholder="继续追问这句话，如：这里为什么用倒装？（最多 3 轮）"
+        placeholder="继续追问口语用法，如：跟同事聊天怎么说更自然？（最多 3 轮）"
         followups={props.followups}
         busy={props.followupBusy}
         onAsk={props.onAskFollowup}

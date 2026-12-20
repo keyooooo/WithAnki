@@ -1,4 +1,5 @@
 import { NOTE_TYPE_FIELDS, NOTE_TYPES, type NoteTypeName } from './contracts';
+import { SPEAK_CHUNK_TEMPLATE } from './speak-template';
 
 export interface AnkiTemplateSpec {
   readonly modelName: NoteTypeName;
@@ -100,6 +101,7 @@ const SHARED_CSS = `
 const AUDIO_BLOCK = `<div class="wa-audio">{{#AudioSentence}}{{AudioSentence}}{{/AudioSentence}}{{^AudioSentence}}{{tts en_US voices=Apple_Samantha,Microsoft_Zira:SentencePlain}}{{/AudioSentence}}</div>`;
 
 export const ANKI_TEMPLATES: Record<NoteTypeName, AnkiTemplateSpec> = {
+  [NOTE_TYPES.SPEAK_CHUNK]: SPEAK_CHUNK_TEMPLATE,
   [NOTE_TYPES.TSC]: {
     modelName: NOTE_TYPES.TSC,
     isCloze: false,

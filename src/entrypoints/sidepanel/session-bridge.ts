@@ -5,10 +5,13 @@ import {
   compileZhToEnNotes,
   sanitizePlainField,
 } from '../../core/compiler';
+import type { DiagnosticsStore } from '../../core/diagnostics';
 import { loadSettings, saveSettings } from '../../core/settings-store';
+import { compileSpeakChunkEnNotes, compileSpeakChunkZhNotes } from '../../core/speak-compiler';
 import {
   type AnkiDupStatus,
   type AppError,
+  type CardTemplateMode,
   type CompiledNote,
   type DisplayMode,
   type EnStudyLlmPayload,
@@ -122,16 +125,22 @@ export async function readInitialSessionStorage(): Promise<{
 
 export function compileSessionBundle(opts: {
   mode: StudyMode;
+  cardMode?: CardTemplateMode;
   sentence: string;
   enPayload: EnStudyLlmPayload | null;
   zhPayload: ZhToEnLlmPayload | null;
   sourceTitle: string;
   sourceUrl: string;
   ipaMap: Readonly<Record<string, string>>;
+  speakCards?: Readonly<Record<number, boolean>>;
+  zhContextCard?: boolean;
 }): CompiledSessionBundle {
   const ctx = { sourceTitle: opts.sourceTitle, sourceUrl: opts.sourceUrl };
+  const isSpeak = opts.cardMode !== 'classic';
   if (opts.mode === 'en_study' && opts.enPayload) {
-    const res = compileEnStudyNotes(opts.sentence, opts.enPayload, ctx, opts.ipaMap);
+    const res = isSpeak
+      ? compileSpeakChunkEnNotes(opts.sentence, opts.enPayload, ctx, opts.ipaMap, opts.speakCards)
+      : compileEnStudyNotes(opts.sentence, opts.enPayload, ctx, opts.ipaMap);
     return {
       vocabEntries: res.vocabEntries,
       clozeNote: res.clozeNote,
@@ -141,7 +150,9 @@ export function compileSessionBundle(opts: {
     };
   }
   if (opts.mode === 'zh_to_en' && opts.zhPayload) {
-    const res = compileZhToEnNotes(opts.sentence, opts.zhPayload, ctx);
+    const res = isSpeak
+      ? compileSpeakChunkZhNotes(opts.sentence, opts.zhPayload, ctx, Boolean(opts.zhContextCard))
+      : compileZhToEnNotes(opts.sentence, opts.zhPayload, ctx);
     return {
       vocabEntries: [],
       clozeNote: null,
@@ -250,4 +261,57 @@ export function selectCheckedNotes(
     if (checkedIds[phraseCheckKey(p.phraseIndex)]) selected.push(p.note);
   }
   return selected;
+}
+
+export function recordAnalyzeDiagnostic(
+  diagnostics: DiagnosticsStore,
+  opts: {
+    mode: StudyMode;
+    startedAt: number;
+    apiKey: string;
+    ok: boolean;
+    errorCode?: AppError['code'];
+    usage?: TokenUsage;
+    repaired?: boolean;
+  },
+): void {
+  void diagnostics.record(
+    {
+      ts: Date.now(),
+      scope: 'llm',
+      action: `analyze_${opts.mode}`,
+      ok: opts.ok,
+      durationMs: Date.now() - opts.startedAt,
+      ...(opts.errorCode ? { errorCode: opts.errorCode } : {}),
+      ...(opts.usage ? { usage: opts.usage } : {}),
+      ...(opts.repaired !== undefined ? { meta: { repaired: opts.repaired } } : {}),
+    },
+    [opts.apiKey],
+  );
+}
+
+export async function clearPendingSelection(): Promise<void> {
+  if (typeof chrome !== 'undefined' && chrome.storage?.session) {
+    await chrome.storage.session.remove(STORAGE_KEYS.PENDING_SELECTION);
+  }
+}
+
+export function subscribeSessionStorage(handlers: {
+  onPending: (pending: PendingSelection) => void;
+  onQueue: (items: QueueItem[]) => void;
+}): () => void {
+  if (typeof chrome === 'undefined' || !chrome.storage?.onChanged) return () => {};
+  const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
+    const pendingChange = changes[STORAGE_KEYS.PENDING_SELECTION];
+    if (areaName === 'session' && pendingChange?.newValue) {
+      handlers.onPending(pendingChange.newValue as PendingSelection);
+    }
+    const queueChange = changes[STORAGE_KEYS.OFFLINE_QUEUE];
+    if (areaName === 'local' && queueChange) {
+      const next = queueChange.newValue;
+      handlers.onQueue(Array.isArray(next) ? (next as QueueItem[]) : []);
+    }
+  };
+  chrome.storage.onChanged.addListener(listener);
+  return () => chrome.storage.onChanged.removeListener(listener);
 }
