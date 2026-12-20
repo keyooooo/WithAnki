@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import type { StudyMode } from '../../shared/contracts';
 import { CardPreview } from './CardPreview';
 import { QueueDrawer } from './QueueDrawer';
 import { SettingsDrawer } from './SettingsDrawer';
@@ -78,11 +79,37 @@ export function App({ deps, floating }: AppProps) {
   }, [isFloating]);
 
   useEffect(() => {
+    if (session.sentence) {
+      setShowManualBox(false);
+      setManualText('');
+    }
+  }, [session.sentence]);
+
+  useEffect(() => {
     if (!session.importSummary || !mainRef.current) return;
     mainRef.current.scrollTop = mainRef.current.scrollHeight;
   }, [session.importSummary]);
 
-  const shouldShowManualForm = !isFloating || !hasResult || showManualBox;
+  const handleModeSwitch = (nextMode: StudyMode) => {
+    setView('main');
+    session.setMode(nextMode);
+    const targetHasResult =
+      (nextMode === 'en_study' && Boolean(session.enPayload)) ||
+      (nextMode === 'zh_to_en' && Boolean(session.zhPayload));
+    if (!targetHasResult && session.sentence && !manualText.trim()) {
+      setManualText(session.sentence);
+    }
+  };
+
+  const submitManual = (overrideText?: string) => {
+    const text = (overrideText ?? manualText).trim();
+    if (!text || busyAnalyzing) return;
+    setShowManualBox(false);
+    setManualText('');
+    session.analyzeManualInput(text, session.mode);
+  };
+
+  const shouldShowManualForm = !hasResult || showManualBox;
   const footerSummary = session.importSummary
     ? summarizeImportFooter(session.importSummary.outcomes)
     : null;
@@ -98,7 +125,7 @@ export function App({ deps, floating }: AppProps) {
               role="tab"
               aria-selected={session.mode === 'en_study'}
               class={`mode-tab ${session.mode === 'en_study' ? 'active' : ''}`}
-              onClick={() => session.setMode('en_study')}
+              onClick={() => handleModeSwitch('en_study')}
             >
               英文挖句
             </button>
@@ -107,21 +134,30 @@ export function App({ deps, floating }: AppProps) {
               role="tab"
               aria-selected={session.mode === 'zh_to_en'}
               class={`mode-tab ${session.mode === 'zh_to_en' ? 'active' : ''}`}
-              onClick={() => session.setMode('zh_to_en')}
+              onClick={() => handleModeSwitch('zh_to_en')}
             >
               中译英文
             </button>
           </div>
         </div>
         <div class="top-actions">
-          {isFloating && hasResult && view === 'main' && (
-            <button type="button" class="icon-btn" onClick={() => setShowManualBox((v) => !v)}>
-              {showManualBox ? '收起输入' : '输入'}
+          {hasResult && view === 'main' && (
+            <button
+              type="button"
+              class={`icon-btn ${showManualBox ? 'active' : ''}`}
+              onClick={() => {
+                if (!showManualBox && !manualText.trim() && session.sentence) {
+                  setManualText(session.sentence);
+                }
+                setShowManualBox((v) => !v);
+              }}
+            >
+              {showManualBox ? '收起' : '输入'}
             </button>
           )}
           <button
             type="button"
-            class="icon-btn"
+            class={`icon-btn ${view === 'queue' ? 'active' : ''}`}
             onClick={() => setView(view === 'queue' ? 'main' : 'queue')}
           >
             队列
@@ -131,7 +167,7 @@ export function App({ deps, floating }: AppProps) {
           </button>
           <button
             type="button"
-            class="icon-btn"
+            class={`icon-btn ${view === 'settings' ? 'active' : ''}`}
             onClick={() => setView(view === 'settings' ? 'main' : 'settings')}
           >
             设置
@@ -163,33 +199,33 @@ export function App({ deps, floating }: AppProps) {
           <>
             {shouldShowManualForm && (
               <form
-                class="card"
+                class="card tight"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (!manualText.trim() || busyAnalyzing) return;
-                  setShowManualBox(false);
-                  session.analyzeManualInput(manualText, session.mode);
+                  submitManual();
                 }}
               >
-                <div class="between" style="margin-bottom:6px;">
-                  <span class="muted">在网页划句（或右键 PDF），也可直接粘贴：</span>
-                  {session.usage && (
-                    <span class="pill">
-                      {session.usage.promptTokens}入 / {session.usage.completionTokens}出 tok
-                    </span>
-                  )}
-                </div>
                 <textarea
+                  aria-label="输入待分析文本"
                   placeholder={
                     session.mode === 'en_study'
-                      ? '粘贴一段英语句子，一键提取生词与语法...'
-                      : '输入一句中文表达，转成地道 Native English 并制卡...'
+                      ? '粘贴英语句子，提取生词与语法（Ctrl+Enter 分析）'
+                      : '输入中文表达，转为地道 Native English（Ctrl+Enter 分析）'
                   }
                   value={manualText}
                   onInput={(e) => setManualText((e.target as HTMLTextAreaElement).value)}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                      e.preventDefault();
+                      submitManual((e.currentTarget as HTMLTextAreaElement).value);
+                    }
+                  }}
                 />
-                <div class="between" style="margin-top:8px;">
-                  <span class="muted">
+                <div class="between" style="margin-top:7px;">
+                  <span
+                    class="muted"
+                    style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
+                  >
                     {session.settings.model} · {session.settings.deckName}
                   </span>
                   <button
@@ -213,12 +249,20 @@ export function App({ deps, floating }: AppProps) {
               </div>
             )}
 
-            {session.status === 'analyzing' && (
-              <div class="banner info">正在单次调用大模型解析（低 Token 模式）...</div>
-            )}
-
-            {session.status === 'repairing' && (
-              <div class="banner warn">检测到输出格式或片段偏差，正在自动执行 1 次定向修复...</div>
+            {busyAnalyzing && (
+              <div class="card">
+                <div
+                  class={session.status === 'repairing' ? 'banner warn' : 'muted'}
+                  style="margin-bottom:8px;"
+                >
+                  {session.status === 'repairing'
+                    ? '检测到输出格式或片段偏差，正在自动执行 1 次定向修复...'
+                    : '正在单次调用大模型解析（低 Token 模式）...'}
+                </div>
+                <div class="skeleton-bar" style="width:92%;margin-bottom:7px;" />
+                <div class="skeleton-bar" style="width:74%;margin-bottom:7px;" />
+                <div class="skeleton-bar" style="width:58%;" />
+              </div>
             )}
 
             {session.error && (
@@ -270,11 +314,12 @@ export function App({ deps, floating }: AppProps) {
             )}
 
             {session.warnings.length > 0 && (
-              <div class="banner warn">部分片段定位已降级，请导入前在下方预览核对。</div>
+              <div class="banner warn">部分片段定位已降级，可展开下方「卡片预览」核对。</div>
             )}
 
             {session.mode === 'en_study' && session.enPayload && (
               <StudyPanel
+                key={session.sentence}
                 sentence={session.sentence}
                 payload={session.enPayload}
                 vocabEntries={session.compiledBundle.vocabEntries}
@@ -284,6 +329,7 @@ export function App({ deps, floating }: AppProps) {
                 followups={session.followups}
                 followupBusy={session.followupBusy}
                 onToggleNote={session.toggleNote}
+                onSetNotesChecked={session.setNotesChecked}
                 onUpdateMeaning={session.updateEnItemMeaning}
                 onAskFollowup={session.sendFollowup}
               />
@@ -291,6 +337,7 @@ export function App({ deps, floating }: AppProps) {
 
             {session.mode === 'zh_to_en' && session.zhPayload && (
               <ZhToEnPanel
+                key={session.sentence}
                 chineseSentence={session.sentence}
                 payload={session.zhPayload}
                 primaryNote={session.compiledBundle.primaryZhNote}
@@ -306,40 +353,38 @@ export function App({ deps, floating }: AppProps) {
             )}
 
             {session.selectedNotes.length > 0 && (
-              <>
-                <CardPreview notes={session.selectedNotes} hasAzureTts={hasAzureTts} />
-                {!isFloating && (
-                  <button
-                    type="button"
-                    class="btn primary"
-                    disabled={session.status === 'importing'}
-                    onClick={() => void session.submitImport()}
-                  >
-                    {session.status === 'importing'
-                      ? '正在写入 Anki...'
-                      : `导入 Anki（${session.selectedNotes.length} 张卡）`}
-                  </button>
-                )}
-              </>
+              <CardPreview
+                key={session.sentence}
+                notes={session.selectedNotes}
+                hasAzureTts={hasAzureTts}
+                defaultOpen={false}
+              />
             )}
 
             {session.importSummary && (
               <div class="card">
                 <strong style="display:block;margin-bottom:6px;">导入结果</strong>
                 {session.importSummary.outcomes.map((o) => (
-                  <div class="between" key={o.noteId} style="margin-bottom:4px;">
-                    <span>{o.label}</span>
-                    <span
-                      class={`pill ${o.status === 'imported' ? 'ok' : o.status === 'failed' ? 'warn' : ''}`}
-                    >
-                      {o.status === 'imported'
-                        ? '已导入'
-                        : o.status === 'duplicate'
-                          ? '重复跳过'
-                          : o.status === 'queued_offline'
-                            ? '已入离线队列'
-                            : `失败(${o.errorCode ?? 'ERR'})`}
-                    </span>
+                  <div key={o.noteId} style="margin-bottom:5px;">
+                    <div class="between">
+                      <span>{o.label}</span>
+                      <span
+                        class={`pill ${o.status === 'imported' ? 'ok' : o.status === 'failed' || o.status === 'queued_offline' ? 'warn' : ''}`}
+                      >
+                        {o.status === 'imported'
+                          ? '已导入'
+                          : o.status === 'duplicate'
+                            ? '重复跳过'
+                            : o.status === 'queued_offline'
+                              ? '已入离线队列'
+                              : `失败(${o.errorCode ?? 'ERR'})`}
+                      </span>
+                    </div>
+                    {(o.status === 'queued_offline' || o.status === 'failed') && o.message && (
+                      <div class="muted" style="margin-top:2px;">
+                        {o.message}
+                      </div>
+                    )}
                   </div>
                 ))}
                 {session.importSummary.ttsWarning && (
@@ -358,23 +403,22 @@ export function App({ deps, floating }: AppProps) {
             )}
 
             {session.status === 'idle' && !session.enPayload && !session.zhPayload && (
-              <div class="muted" style="text-align:center;padding:16px 8px;">
-                选中网页英文长难句（学习生词+语法）或中文句子（转 Native English），点击选区上方
-                Anki 按钮或按 Alt+A 开始。
+              <div class="empty-state">
+                在网页划选英文或中文句子，点击选区上方 Anki 按钮或按 Alt+A 开始。
               </div>
             )}
           </>
         )}
       </main>
 
-      {isFloating && view === 'main' && hasResult && (
+      {view === 'main' && hasResult && (
         <footer class="sticky-footer">
           {footerSummary ? (
             <span class={`pill ${footerSummary.tone}`}>{footerSummary.text}</span>
           ) : (
             <div class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
               {session.usage
-                ? `${session.usage.promptTokens}入/${session.usage.completionTokens}出 · ${session.settings.model}`
+                ? `${session.usage.promptTokens}入 / ${session.usage.completionTokens}出 tok`
                 : session.settings.model}
             </div>
           )}

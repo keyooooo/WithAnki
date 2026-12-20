@@ -16,6 +16,25 @@ export {
   type ViewportSize,
 } from './floating-layout';
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function createChromeIcon(doc: Document, paths: readonly string[]): SVGSVGElement {
+  const svg = doc.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.6');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of paths) {
+    const p = doc.createElementNS(SVG_NS, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  }
+  return svg;
+}
+
 export interface FloatingControllerOptions {
   iframeUrl: string;
   extensionOrigin?: string;
@@ -99,7 +118,12 @@ export class FloatingWindowController {
 
     const bar = this.doc.createElement('div');
     bar.className = 'wa-bar';
-    bar.title = '拖动移动悬浮窗';
+    bar.title = '拖动移动悬浮窗（双击复位）';
+    bar.addEventListener('dblclick', (e) => {
+      if (e.target instanceof Element && e.target.closest('button')) return;
+      const vp = { width: this.win.innerWidth, height: this.win.innerHeight };
+      this.applyRect(computeFloatingRect(null, vp));
+    });
 
     const title = this.doc.createElement('div');
     title.className = 'wa-title';
@@ -115,7 +139,9 @@ export class FloatingWindowController {
     const pinBtn = this.doc.createElement('button');
     pinBtn.type = 'button';
     pinBtn.className = 'wa-ctl';
-    pinBtn.textContent = '📌';
+    pinBtn.appendChild(
+      createChromeIcon(this.doc, ['M6 3h4l-.5 4 2 2v1H4.5V9l2-2L6 3Z', 'M8 10v4']),
+    );
     pinBtn.setAttribute('aria-label', '固定悬浮窗');
     pinBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -125,7 +151,7 @@ export class FloatingWindowController {
     const dockBtn = this.doc.createElement('button');
     dockBtn.type = 'button';
     dockBtn.className = 'wa-ctl';
-    dockBtn.textContent = '◫';
+    dockBtn.appendChild(createChromeIcon(this.doc, ['M2.5 3.5h11v9h-11z', 'M9.5 3.5v9']));
     dockBtn.title = '切换到右侧边栏';
     dockBtn.setAttribute('aria-label', '切换到右侧边栏');
     dockBtn.addEventListener('click', (e) => {
@@ -137,7 +163,7 @@ export class FloatingWindowController {
     const closeBtn = this.doc.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'wa-ctl';
-    closeBtn.textContent = '×';
+    closeBtn.appendChild(createChromeIcon(this.doc, ['M4 4l8 8', 'M12 4l-8 8']));
     closeBtn.title = '关闭 (Esc)';
     closeBtn.setAttribute('aria-label', '关闭悬浮窗');
     closeBtn.addEventListener('click', (e) => {
@@ -209,7 +235,7 @@ export class FloatingWindowController {
     let origTop = 0;
 
     bar.addEventListener('pointerdown', (e) => {
-      if ((e.target as HTMLElement | null)?.closest('button')) return;
+      if (e.target instanceof Element && e.target.closest('button')) return;
       if (!this.winEl) return;
       dragging = true;
       startX = e.clientX;
