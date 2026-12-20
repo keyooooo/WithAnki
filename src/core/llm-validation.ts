@@ -99,7 +99,12 @@ export function validateEnStudyPayload(raw: unknown): Result<EnStudyLlmPayload> 
 
   const items: EnStudyLlmPayload['items'] = [];
   for (const entry of raw.items.slice(0, 6)) {
-    if (!isRecord(entry) || typeof entry.k !== 'string' || typeof entry.m !== 'string') {
+    if (
+      !isRecord(entry) ||
+      typeof entry.k !== 'string' ||
+      !entry.k.trim() ||
+      typeof entry.m !== 'string'
+    ) {
       return {
         ok: false,
         error: { code: 'LLM_SCHEMA_INVALID', message: '词汇条目格式非法。', retryable: true },
@@ -122,6 +127,11 @@ export function validateEnStudyPayload(raw: unknown): Result<EnStudyLlmPayload> 
       m: entry.m.trim(),
       sp,
       ex: typeof entry.ex === 'string' ? entry.ex.trim() : '',
+      sc: typeof entry.sc === 'string' ? entry.sc.trim() : undefined,
+      snd: typeof entry.snd === 'string' ? entry.snd.trim() : undefined,
+      spk: typeof entry.spk === 'string' ? entry.spk.trim() : undefined,
+      spkZh: typeof entry.spkZh === 'string' ? entry.spkZh.trim() : undefined,
+      alt: typeof entry.alt === 'string' ? entry.alt.trim() : undefined,
     });
   }
 
@@ -178,6 +188,8 @@ export function validateZhToEnPayload(raw: unknown): Result<ZhToEnLlmPayload> {
       reg,
       nu: raw.nu.trim(),
       hl,
+      sc: typeof raw.sc === 'string' ? raw.sc.trim() : undefined,
+      snd: typeof raw.snd === 'string' ? raw.snd.trim() : undefined,
     },
   };
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { handleBackgroundRpc } from '../../src/core/background-rpc';
 import { lookupIpaBatch } from '../../src/core/dict-client';
 import { type LocalStorageLike, OfflineQueueStore } from '../../src/core/queue-store';
 import {
@@ -8,7 +9,12 @@ import {
   saveSettings,
 } from '../../src/core/settings-store';
 import { synthesizeAzureTts } from '../../src/core/tts-client';
-import { type CompiledNote, DEFAULT_SETTINGS, NOTE_TYPES } from '../../src/shared/contracts';
+import {
+  type CompiledNote,
+  DEFAULT_SETTINGS,
+  NOTE_TYPES,
+  STORAGE_KEYS,
+} from '../../src/shared/contracts';
 
 function makeNote(id: string): CompiledNote {
   return {
@@ -118,5 +124,64 @@ describe('Azure TTS, Free Dictionary IPA, OfflineQueueStore, and SettingsStore',
     expect(loaded.apiKey).toBe('sk-mem-only');
     expect(loaded.azureTtsKey).toBe('az-mem');
     expect(extractOriginPattern('http://localhost:11434/v1')).toBe('http://localhost/*');
+  });
+
+  it('migrates legacy saved settings without cardMode to speak_chunk and ensures all 4 Anki models on authorize', async () => {
+    const legacyLocal: Record<string, unknown> = {
+      [STORAGE_KEYS.SETTINGS]: {
+        deckName: 'Legacy::Deck',
+        apiKey: 'sk-legacy',
+        model: 'deepseek-chat',
+      },
+    };
+    const dual: DualStorage = {
+      localGet: async (k) => ({ [k]: legacyLocal[k] }),
+      localSet: async () => {},
+      sessionGet: async () => ({}),
+      sessionSet: async () => {},
+    };
+
+    const migrated = await loadSettings(dual);
+    expect(migrated.cardMode).toBe('speak_chunk');
+    expect(migrated.deckName).toBe('Legacy::Deck');
+    expect(migrated.apiKey).toBe('sk-legacy');
+
+    const createdModels: string[] = [];
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        action: string;
+        params?: Record<string, unknown>;
+      };
+      if (body.action === 'requestPermission') {
+        return new Response(
+          JSON.stringify({ result: { permission: 'granted', version: 6 }, error: null }),
+          { status: 200 },
+        );
+      }
+      if (body.action === 'modelNames') {
+        return new Response(JSON.stringify({ result: [], error: null }), { status: 200 });
+      }
+      if (body.action === 'createModel') {
+        createdModels.push(String(body.params?.modelName ?? ''));
+        return new Response(JSON.stringify({ result: { id: createdModels.length }, error: null }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ result: null, error: null }), { status: 200 });
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const rpcRes = await handleBackgroundRpc({
+        type: 'ANKI_TEST_AND_AUTHORIZE',
+        payload: { ankiUrl: 'http://127.0.0.1:8765', ankiApiKey: '' },
+      });
+      expect(rpcRes.ok).toBe(true);
+      expect(createdModels).toHaveLength(4);
+      expect(createdModels).toEqual(expect.arrayContaining(Object.values(NOTE_TYPES)));
+      expect(createdModels).toContain(NOTE_TYPES.SPEAK_CHUNK);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

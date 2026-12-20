@@ -66,9 +66,12 @@ describe('AnkiClient (Legacy v6)', () => {
     }
   });
 
-  it('distinguishes same-sentence duplicate from other-sentence existing lemma in one multi call', async () => {
+  it('distinguishes same-sentence duplicate from other-sentence existing lemma across TSC and SpeakChunk in one multi call', async () => {
+    const queries: string[] = [];
     const fetchMock = mockJsonFetch((body) => {
       if (body.action === 'multi') {
+        const actions = (body.params?.actions as Array<{ params?: { query?: string } }>) ?? [];
+        for (const a of actions) queries.push(a.params?.query ?? '');
         // lemma 1 ("take"): same=[101], all=[101, 202] -> both true
         // lemma 2 ("vital"): same=[], all=[303] -> same false, other true
         return { result: [[101], [101, 202], [], [303]], error: null };
@@ -81,10 +84,35 @@ describe('AnkiClient (Legacy v6)', () => {
     );
     const res = await client.findLemmaStatuses('We take this vital lesson.', ['take', 'vital']);
     expect(res.ok).toBe(true);
+    expect(queries[0]).toContain(NOTE_TYPES.TSC);
+    expect(queries[0]).toContain(NOTE_TYPES.SPEAK_CHUNK);
+    expect(queries[0]).toContain('ChunkKey:');
+    expect(queries[1]).toContain('ChunkDisplay:');
     if (res.ok) {
       expect(res.data.take).toEqual({ sameSentenceExists: true, otherSentenceExists: true });
       expect(res.data.vital).toEqual({ sameSentenceExists: false, otherSentenceExists: true });
     }
+  });
+
+  it('creates WithAnki_SpeakChunk_v2 with 2 card templates and isCloze: false', async () => {
+    let createdModel: Record<string, unknown> | undefined;
+    const fetchMock = mockJsonFetch((body) => {
+      if (body.action === 'modelNames') return { result: [], error: null };
+      if (body.action === 'createModel') {
+        createdModel = body.params;
+        return { result: { id: 9 }, error: null };
+      }
+      return { result: null, error: null };
+    });
+
+    const client = new AnkiClient(
+      new LegacyV6AnkiTransport('http://127.0.0.1:8765', '', fetchMock),
+    );
+    const res = await client.ensureNoteType(NOTE_TYPES.SPEAK_CHUNK);
+    expect(res.ok).toBe(true);
+    expect(createdModel?.modelName).toBe(NOTE_TYPES.SPEAK_CHUNK);
+    expect(createdModel?.isCloze).toBe(false);
+    expect(createdModel?.cardTemplates).toHaveLength(2);
   });
 
   it('classifies unreachable network, editor lock, and duplicate errors stably', async () => {

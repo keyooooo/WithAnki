@@ -209,7 +209,9 @@ export function App({ deps, floating }: AppProps) {
                   aria-label="输入待分析文本"
                   placeholder={
                     session.mode === 'en_study'
-                      ? '粘贴英语句子，提取生词与语法（Ctrl+Enter 分析）'
+                      ? session.settings.cardMode !== 'classic'
+                        ? '粘贴英语句子，提取口语语块与活用句（Ctrl+Enter 分析）'
+                        : '粘贴英语句子，提取生词与语法（Ctrl+Enter 分析）'
                       : '输入中文表达，转为地道 Native English（Ctrl+Enter 分析）'
                   }
                   value={manualText}
@@ -321,15 +323,18 @@ export function App({ deps, floating }: AppProps) {
               <StudyPanel
                 key={session.sentence}
                 sentence={session.sentence}
+                cardMode={session.settings.cardMode}
                 payload={session.enPayload}
                 vocabEntries={session.compiledBundle.vocabEntries}
                 clozeNote={session.compiledBundle.clozeNote}
                 checkedIds={session.checkedIds}
+                speakCards={session.speakOpts.cards}
                 dupStatuses={session.dupStatuses}
                 followups={session.followups}
                 followupBusy={session.followupBusy}
                 onToggleNote={session.toggleNote}
                 onSetNotesChecked={session.setNotesChecked}
+                onToggleSpeakCard={session.toggleSpeakCard}
                 onUpdateMeaning={session.updateEnItemMeaning}
                 onAskFollowup={session.sendFollowup}
               />
@@ -339,13 +344,16 @@ export function App({ deps, floating }: AppProps) {
               <ZhToEnPanel
                 key={session.sentence}
                 chineseSentence={session.sentence}
+                cardMode={session.settings.cardMode}
                 payload={session.zhPayload}
                 primaryNote={session.compiledBundle.primaryZhNote}
                 phraseEntries={session.compiledBundle.phraseEntries}
                 checkedIds={session.checkedIds}
+                zhContextCard={session.speakOpts.zhCtx}
                 followups={session.followups}
                 followupBusy={session.followupBusy}
                 onToggleNote={session.toggleNote}
+                onToggleZhContextCard={session.toggleZhContextCard}
                 onUpdateEnglish={session.updateZhEnglish}
                 onSwapWithAlt={session.swapZhWithAlt}
                 onAskFollowup={session.sendFollowup}

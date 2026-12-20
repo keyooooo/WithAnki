@@ -5,6 +5,7 @@ import {
   type ImportItemOutcome,
   makeAudioFilename,
   type NoteTypeName,
+  normalizeKeyText,
   type WithAnkiSettings,
 } from '../shared/contracts';
 import type { AnkiClient } from './anki-client';
@@ -187,41 +188,56 @@ export async function runImportBatch(
     return { outcomes, ttsUsed: 'skipped', showMultiCardTip: false };
   }
 
-  // Step 3: Shared sentence-level Azure TTS with media deduplication (max 1 call per sentence).
-  let audioFieldTag = '';
+  // Step 3: Shared sentence-level Azure TTS with per-batch + Anki media deduplication.
   let ttsUsed: ImportBatchSummary['ttsUsed'] = 'fallback_native';
   let ttsWarning: ErrorCode | undefined;
-
   const hasAzure = Boolean(settings.azureTtsRegion.trim() && settings.azureTtsKey.trim());
-  if (hasAzure && sentencePlainForTts.trim()) {
-    const expectedFilename = makeAudioFilename(sentencePlainForTts, settings.azureTtsVoice);
+  const ttsCache = new Map<string, string>();
+  const ttsFn =
+    deps.synthesizeTts ??
+    ((sent: string) =>
+      synthesizeAzureTts(sent, {
+        region: settings.azureTtsRegion,
+        key: settings.azureTtsKey,
+        voice: settings.azureTtsVoice,
+      }));
+
+  const resolveAudioTag = async (rawSentence: string): Promise<string> => {
+    const clean = rawSentence.trim();
+    if (!hasAzure || !clean) return '';
+    const cacheKey = normalizeKeyText(clean);
+    const hit = ttsCache.get(cacheKey);
+    if (hit !== undefined) return hit;
+
+    const expectedFilename = makeAudioFilename(clean, settings.azureTtsVoice);
     const existsRes = await deps.anki.mediaExists(expectedFilename);
-    if (existsRes.ok && existsRes.data) {
-      audioFieldTag = `[sound:${expectedFilename}]`;
-      ttsUsed = 'azure';
-    } else {
-      const ttsFn =
-        deps.synthesizeTts ??
-        ((sent: string) =>
-          synthesizeAzureTts(sent, {
-            region: settings.azureTtsRegion,
-            key: settings.azureTtsKey,
-            voice: settings.azureTtsVoice,
-          }));
-      const ttsRes = await ttsFn(sentencePlainForTts);
-      if (ttsRes.ok) {
-        const stored = await deps.anki.storeMediaBase64(ttsRes.data.filename, ttsRes.data.base64);
-        if (stored.ok) {
-          audioFieldTag = `[sound:${stored.data}]`;
-          ttsUsed = 'azure';
-        } else {
-          ttsWarning = 'TTS_FAILED_FALLBACK';
-        }
-      } else {
-        ttsWarning = 'TTS_FAILED_FALLBACK';
-      }
+    if (!existsRes.ok && isOfflineQueueableError(existsRes.error.code)) {
+      // Anki disconnected mid-batch: skip TTS synthesis so Azure quota isn't wasted or misreported.
+      return '';
     }
-  }
+    if (existsRes.ok && existsRes.data) {
+      const tag = `[sound:${expectedFilename}]`;
+      ttsCache.set(cacheKey, tag);
+      ttsUsed = 'azure';
+      return tag;
+    }
+
+    const ttsRes = await ttsFn(clean);
+    if (ttsRes.ok) {
+      const stored = await deps.anki.storeMediaBase64(ttsRes.data.filename, ttsRes.data.base64);
+      if (stored.ok) {
+        const tag = `[sound:${stored.data}]`;
+        ttsCache.set(cacheKey, tag);
+        ttsUsed = 'azure';
+        return tag;
+      }
+      ttsWarning = 'TTS_FAILED_FALLBACK';
+    } else {
+      ttsWarning = 'TTS_FAILED_FALLBACK';
+    }
+    ttsCache.set(cacheKey, '');
+    return '';
+  };
 
   // Step 4: Write each addable note individually so one failure never rolls back healthy siblings.
   let importedCount = 0;
@@ -231,10 +247,22 @@ export async function runImportBatch(
 
   for (let i = 0; i < addable.length; i += 1) {
     const note = addable[i]!;
-    const finalNote: CompiledNote =
-      audioFieldTag && 'AudioSentence' in note.fields
-        ? { ...note, fields: { ...note.fields, AudioSentence: audioFieldTag } }
-        : note;
+    const nextFields = { ...note.fields };
+    if ('AudioSentence' in nextFields) {
+      const tag = await resolveAudioTag(note.sentencePlainForTts || sentencePlainForTts);
+      if (tag) nextFields.AudioSentence = tag;
+    }
+    if ('AudioSpoken' in nextFields) {
+      const spokenTag = await resolveAudioTag(note.sentencePlainForTts || sentencePlainForTts);
+      if (spokenTag) nextFields.AudioSpoken = spokenTag;
+    }
+    if ('AudioContext' in nextFields && nextFields.EnableContextCard) {
+      const ctxTag = await resolveAudioTag(
+        note.contextSentenceForTts || note.sentencePlainForTts || sentencePlainForTts,
+      );
+      if (ctxTag) nextFields.AudioContext = ctxTag;
+    }
+    const finalNote: CompiledNote = { ...note, fields: nextFields };
     const addRes = await deps.anki.addNoteSingle(deckName, finalNote);
     if (addRes.ok) {
       importedCount += 1;
@@ -307,10 +335,10 @@ export async function syncOfflineQueueItems(
   const items = await deps.queue.list();
   if (items.length === 0) return { synced: 0, duplicates: 0, failed: 0, remaining: 0 };
 
-  // Group by deckName + sentencePlainForTts so shared sentence audio is synthesized once per sentence.
+  // Group by deckName + shared context sentence so batch RPCs & shared audio deduplicate cleanly.
   const groups = new Map<string, typeof items>();
   for (const item of items) {
-    const key = `${item.deckName}\0${item.note.sentencePlainForTts}`;
+    const key = `${item.deckName}\0${item.note.contextSentenceForTts || item.note.sentencePlainForTts}`;
     const list = groups.get(key) ?? [];
     list.push(item);
     groups.set(key, list);

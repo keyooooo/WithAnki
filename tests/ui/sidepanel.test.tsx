@@ -320,7 +320,11 @@ describe('Side Panel UI & State Machine integration', () => {
         deps={{
           analyzeFn: analyzeFn as never,
           sendMessage: sendMessage as never,
-          loadSettingsFn: async () => ({ ...DEFAULT_SETTINGS, apiKey: 'sk-test' }),
+          loadSettingsFn: async () => ({
+            ...DEFAULT_SETTINGS,
+            cardMode: 'classic',
+            apiKey: 'sk-test',
+          }),
         }}
       />,
       container,

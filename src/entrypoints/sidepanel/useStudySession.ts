@@ -12,7 +12,6 @@ import {
   type QueueItem,
   type Result,
   type RuntimeMessage,
-  STORAGE_KEYS,
   type StudyMode,
   type StudySessionStatus,
   type TokenUsage,
@@ -21,6 +20,7 @@ import {
 } from '../../shared/contracts';
 import {
   buildInitialCheckedIds,
+  clearPendingSelection,
   compileSessionBundle,
   defaultLoadSettings,
   defaultSaveSettings,
@@ -28,10 +28,12 @@ import {
   persistSessionSnapshot,
   readInitialSessionStorage,
   readQueueFromStorage,
+  recordAnalyzeDiagnostic,
   runEnPostEnrichment,
   type SessionSnapshot,
   selectCheckedNotes,
   shouldConsumePendingSelection,
+  subscribeSessionStorage,
   uncheckDuplicateVocab,
 } from './session-bridge';
 import { useSessionActions } from './useSessionActions';
@@ -65,6 +67,10 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
   const [enPayload, setEnPayload] = useState<EnStudyLlmPayload | null>(null);
   const [zhPayload, setZhPayload] = useState<ZhToEnLlmPayload | null>(null);
   const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>({});
+  const [speakOpts, setSpeakOpts] = useState<{ cards: Record<number, boolean>; zhCtx: boolean }>({
+    cards: {},
+    zhCtx: false,
+  });
   const [dupStatuses, setDupStatuses] = useState<Record<string, AnkiDupStatus>>({});
   const [ipaMap, setIpaMap] = useState<Record<string, string>>({});
   const [usage, setUsage] = useState<TokenUsage | null>(null);
@@ -120,14 +126,27 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
     () =>
       compileSessionBundle({
         mode,
+        cardMode: settings.cardMode,
         sentence,
         enPayload,
         zhPayload,
         sourceTitle,
         sourceUrl,
         ipaMap,
+        speakCards: speakOpts.cards,
+        zhContextCard: speakOpts.zhCtx,
       }),
-    [mode, sentence, enPayload, zhPayload, sourceTitle, sourceUrl, ipaMap],
+    [
+      mode,
+      settings.cardMode,
+      sentence,
+      enPayload,
+      zhPayload,
+      sourceTitle,
+      sourceUrl,
+      ipaMap,
+      speakOpts,
+    ],
   );
 
   const selectedNotes = useMemo(
@@ -154,6 +173,7 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
     setEnPayload,
     setZhPayload,
     setCheckedIds,
+    setSpeakOpts,
     setUsage,
   });
 
@@ -202,6 +222,7 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
       setTruncated(nextTrunc);
       setEnPayload(null);
       setZhPayload(null);
+      setSpeakOpts({ cards: {}, zhCtx: false });
       setDupStatuses({});
       setIpaMap({});
       setWarnings([]);
@@ -229,35 +250,27 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
       if (!res.ok) {
         setStatus('error');
         setError(res.error);
-        void diagnostics.record(
-          {
-            ts: Date.now(),
-            scope: 'llm',
-            action: `analyze_${input.mode}`,
-            ok: false,
-            durationMs: Date.now() - startedAt,
-            errorCode: res.error.code,
-          },
-          [activeSettings.apiKey],
-        );
+        recordAnalyzeDiagnostic(diagnostics, {
+          mode: input.mode,
+          startedAt,
+          apiKey: activeSettings.apiKey,
+          ok: false,
+          errorCode: res.error.code,
+        });
         return;
       }
 
       setUsage(res.data.usage);
       setRepaired(res.data.repaired);
       setWarnings(res.data.warnings);
-      void diagnostics.record(
-        {
-          ts: Date.now(),
-          scope: 'llm',
-          action: `analyze_${input.mode}`,
-          ok: true,
-          durationMs: Date.now() - startedAt,
-          usage: res.data.usage,
-          meta: { repaired: res.data.repaired },
-        },
-        [activeSettings.apiKey],
-      );
+      recordAnalyzeDiagnostic(diagnostics, {
+        mode: input.mode,
+        startedAt,
+        apiKey: activeSettings.apiKey,
+        ok: true,
+        usage: res.data.usage,
+        repaired: res.data.repaired,
+      });
 
       const nextEn = input.mode === 'en_study' ? (res.data.payload as EnStudyLlmPayload) : null;
       const nextZh = input.mode === 'zh_to_en' ? (res.data.payload as ZhToEnLlmPayload) : null;
@@ -266,6 +279,7 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
 
       const initialBundle = compileSessionBundle({
         mode: input.mode,
+        cardMode: activeSettings.cardMode,
         sentence: clamped.text,
         enPayload: nextEn,
         zhPayload: nextZh,
@@ -334,9 +348,7 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
       if (!mounted || !shouldConsumePendingSelection(pending, surface, hostTabId)) return;
       if (pending.requestId <= lastRequestIdRef.current) return;
       lastRequestIdRef.current = pending.requestId;
-      if (typeof chrome !== 'undefined' && chrome.storage?.session) {
-        await chrome.storage.session.remove(STORAGE_KEYS.PENDING_SELECTION);
-      }
+      await clearPendingSelection();
       void sendMsg({ type: 'REFRESH_QUEUE_BADGE' });
       const loaded = await (settingsReadyRef.current ?? settingsPromise);
       if (!mounted || pending.requestId !== lastRequestIdRef.current) return;
@@ -377,6 +389,7 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
         setWarnings(snapshot.warnings);
         const restored = compileSessionBundle({
           mode: snapshot.mode,
+          cardMode: settingsRef.current.cardMode,
           sentence: snapshot.sentence,
           enPayload: snapshot.enPayload,
           zhPayload: snapshot.zhPayload,
@@ -389,31 +402,17 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
       }
     })();
 
-    const onStorageChanged = (
-      changes: Record<string, chrome.storage.StorageChange>,
-      areaName: string,
-    ) => {
-      const pendingChange = changes[STORAGE_KEYS.PENDING_SELECTION];
-      if (areaName === 'session' && pendingChange?.newValue) {
-        void consumePending(pendingChange.newValue as PendingSelection);
-      }
-      const queueChange = changes[STORAGE_KEYS.OFFLINE_QUEUE];
-      if (areaName === 'local' && queueChange) {
-        const next = queueChange.newValue;
-        setQueueItems(Array.isArray(next) ? (next as QueueItem[]) : []);
-      }
-    };
-
-    if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
-      chrome.storage.onChanged.addListener(onStorageChanged);
-    }
+    const unsubscribe = subscribeSessionStorage({
+      onPending: (nextPending) => {
+        void consumePending(nextPending);
+      },
+      onQueue: setQueueItems,
+    });
     return () => {
       mounted = false;
       abortRef.current?.abort();
       actions.cancelFollowup();
-      if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
-        chrome.storage.onChanged.removeListener(onStorageChanged);
-      }
+      unsubscribe();
     };
   }, [actions.cancelFollowup, loadSettingsFn, refreshQueue, runAnalysis, sendMsg, surface]);
 
@@ -432,12 +431,14 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
 
   const persistSettings = useCallback(
     async (next: WithAnkiSettings) => {
+      const cardModeChanged = next.cardMode !== settingsRef.current.cardMode;
       setSettings(next);
       settingsRef.current = next;
       settingsReadyRef.current = Promise.resolve(next);
+      if (cardModeChanged) actions.setImportSummary(null);
       await saveSettingsFn(next);
     },
-    [saveSettingsFn],
+    [actions.setImportSummary, saveSettingsFn],
   );
 
   const analyzeManualInput = useCallback(
@@ -462,6 +463,7 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
     enPayload,
     zhPayload,
     checkedIds,
+    speakOpts,
     dupStatuses,
     usage,
     repaired,
@@ -475,6 +477,8 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
     selectedNotes,
     toggleNote: actions.toggleNote,
     setNotesChecked: actions.setNotesChecked,
+    toggleSpeakCard: actions.toggleSpeakCard,
+    toggleZhContextCard: actions.toggleZhContextCard,
     updateEnItemMeaning: actions.updateEnItemMeaning,
     updateZhEnglish: actions.updateZhEnglish,
     swapZhWithAlt: actions.swapZhWithAlt,

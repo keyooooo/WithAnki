@@ -68,9 +68,11 @@ export class OfflineQueueStore {
 
         for (const note of notes) {
           if (existingIds.has(note.id)) continue;
-          // Strip audio field so offline queue strictly holds lightweight text cards only.
+          // Strip audio fields so offline queue strictly holds lightweight text cards only.
           const cleanFields = { ...note.fields };
-          if ('AudioSentence' in cleanFields) cleanFields.AudioSentence = '';
+          for (const audioKey of ['AudioSentence', 'AudioContext', 'AudioSpoken']) {
+            if (audioKey in cleanFields) cleanFields[audioKey] = '';
+          }
           const item: QueueItem = {
             id: note.id,
             deckName,

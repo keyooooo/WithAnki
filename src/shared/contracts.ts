@@ -6,6 +6,7 @@ export * from './presets';
 export type StudyMode = 'en_study' | 'zh_to_en';
 export type DisplayMode = 'floating' | 'sidepanel';
 export type TriggerPlacement = 'above' | 'below' | 'hidden';
+export type CardTemplateMode = 'speak_chunk' | 'classic';
 
 export const LIMITS = {
   MAX_SELECTION_CHARS: 600,
@@ -32,6 +33,7 @@ export const STORAGE_KEYS = {
 } as const;
 
 export const NOTE_TYPES = {
+  SPEAK_CHUNK: 'WithAnki_SpeakChunk_v2',
   TSC: 'WithAnki_TSC_v1',
   GRAMMAR_CLOZE: 'WithAnki_GrammarCloze_v1',
   ZH_TO_EN: 'WithAnki_ZhToEn_v1',
@@ -40,6 +42,24 @@ export const NOTE_TYPES = {
 export type NoteTypeName = (typeof NOTE_TYPES)[keyof typeof NOTE_TYPES];
 
 export const NOTE_TYPE_FIELDS = {
+  [NOTE_TYPES.SPEAK_CHUNK]: [
+    'ChunkKey',
+    'EnableContextCard',
+    'SceneTag',
+    'ChunkDisplay',
+    'SoundTip',
+    'MeaningSimple',
+    'ContextMarked',
+    'ContextTrans',
+    'SpeakPrompt',
+    'SpeakCueHint',
+    'SpokenMarked',
+    'SpokenPlain',
+    'AudioContext',
+    'AudioSpoken',
+    'AltAndNuance',
+    'SourceMeta',
+  ],
   [NOTE_TYPES.TSC]: [
     'TargetKey',
     'TargetDisplay',
@@ -126,6 +146,7 @@ export interface WithAnkiSettings extends UiPrefs {
   ankiUrl: string;
   ankiApiKey: string;
   deckName: string;
+  cardMode: CardTemplateMode;
   azureTtsRegion: string;
   azureTtsKey: string;
   azureTtsVoice: string;
@@ -144,6 +165,7 @@ export const DEFAULT_SETTINGS: WithAnkiSettings = {
   ankiUrl: 'http://127.0.0.1:8765',
   ankiApiKey: '',
   deckName: 'WithAnki::English',
+  cardMode: 'speak_chunk',
   azureTtsRegion: '',
   azureTtsKey: '',
   azureTtsVoice: 'en-US-AvaMultilingualNeural',
@@ -161,6 +183,11 @@ export interface EnStudyVocabItem {
   m: string;
   sp: SpanRef[];
   ex?: string;
+  sc?: string;
+  snd?: string;
+  spk?: string;
+  spkZh?: string;
+  alt?: string;
 }
 
 export interface EnStudyClozeItem {
@@ -188,6 +215,8 @@ export interface ZhToEnLlmPayload {
   reg: 'casual' | 'neutral' | 'formal';
   nu: string;
   hl: ZhToEnHighlightItem[];
+  sc?: string;
+  snd?: string;
 }
 
 export interface TokenUsage {
@@ -207,6 +236,7 @@ export interface CompiledNote {
   fields: Record<string, string>;
   tags: string[];
   sentencePlainForTts: string;
+  contextSentenceForTts?: string;
   label: string;
 }
 

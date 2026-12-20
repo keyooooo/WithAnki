@@ -10,9 +10,15 @@ import {
   type ZhToEnLlmPayload,
 } from '../shared/contracts';
 import {
+  EN_SPEAK_JSON_EXAMPLE,
+  EN_SPEAK_JSON_SCHEMA,
+  EN_SPEAK_SYSTEM_PROMPT,
   EN_STUDY_JSON_EXAMPLE,
   EN_STUDY_JSON_SCHEMA,
   EN_STUDY_SYSTEM_PROMPT,
+  ZH_SPEAK_JSON_EXAMPLE,
+  ZH_SPEAK_JSON_SCHEMA,
+  ZH_SPEAK_SYSTEM_PROMPT,
   ZH_TO_EN_JSON_EXAMPLE,
   ZH_TO_EN_JSON_SCHEMA,
   ZH_TO_EN_SYSTEM_PROMPT,
@@ -20,6 +26,7 @@ import {
 import { compileEnStudyNotes, compileZhToEnNotes } from './compiler';
 import { callProviderRaw, type FetchLike } from './llm-providers';
 import { stripJsonFences, validateEnStudyPayload, validateZhToEnPayload } from './llm-validation';
+import { compileSpeakChunkEnNotes, compileSpeakChunkZhNotes } from './speak-compiler';
 
 export type { FetchLike } from './llm-providers';
 export { stripJsonFences, validateEnStudyPayload, validateZhToEnPayload } from './llm-validation';
@@ -78,9 +85,35 @@ export async function analyzeSentence(opts: {
 }): Promise<Result<AnalyzeOutput<EnStudyLlmPayload | ZhToEnLlmPayload>>> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const isEn = opts.mode === 'en_study';
-  const systemPrompt = isEn ? EN_STUDY_SYSTEM_PROMPT : ZH_TO_EN_SYSTEM_PROMPT;
-  const schema = isEn ? EN_STUDY_JSON_SCHEMA : ZH_TO_EN_JSON_SCHEMA;
-  const jsonExample = isEn ? EN_STUDY_JSON_EXAMPLE : ZH_TO_EN_JSON_EXAMPLE;
+  const isSpeakMode = opts.settings.cardMode !== 'classic';
+  const systemPrompt = isEn
+    ? isSpeakMode
+      ? EN_SPEAK_SYSTEM_PROMPT
+      : EN_STUDY_SYSTEM_PROMPT
+    : isSpeakMode
+      ? ZH_SPEAK_SYSTEM_PROMPT
+      : ZH_TO_EN_SYSTEM_PROMPT;
+  const schema = isEn
+    ? isSpeakMode
+      ? EN_SPEAK_JSON_SCHEMA
+      : EN_STUDY_JSON_SCHEMA
+    : isSpeakMode
+      ? ZH_SPEAK_JSON_SCHEMA
+      : ZH_TO_EN_JSON_SCHEMA;
+  const jsonExample = isEn
+    ? isSpeakMode
+      ? EN_SPEAK_JSON_EXAMPLE
+      : EN_STUDY_JSON_EXAMPLE
+    : isSpeakMode
+      ? ZH_SPEAK_JSON_EXAMPLE
+      : ZH_TO_EN_JSON_EXAMPLE;
+  const schemaName = isEn
+    ? isSpeakMode
+      ? 'en_speak_v2'
+      : 'en_study_v1'
+    : isSpeakMode
+      ? 'zh_speak_v2'
+      : 'zh_to_en_v1';
   const schemaHint =
     opts.settings.structuredMode === 'json_object' || opts.settings.protocol === 'anthropic'
       ? `\nJSON example (compact single-line JSON only): ${jsonExample}`
@@ -95,7 +128,7 @@ export async function analyzeSentence(opts: {
     systemPrompt,
     messages: [{ role: 'user', content: userContent }],
     schema,
-    schemaName: isEn ? 'en_study_v1' : 'zh_to_en_v1',
+    schemaName,
     maxTokens: ANALYSIS_MAX_TOKENS,
     signal: opts.signal,
     fetchImpl,
@@ -143,10 +176,9 @@ export async function analyzeSentence(opts: {
     if (isEn) {
       const validated = validateEnStudyPayload(parsed);
       if (!validated.ok) return { ...validated, parseFailed: false as const };
-      const compiled = compileEnStudyNotes(opts.text, validated.data, {
-        sourceTitle: '',
-        sourceUrl: '',
-      });
+      const compiled = isSpeakMode
+        ? compileSpeakChunkEnNotes(opts.text, validated.data, { sourceTitle: '', sourceUrl: '' })
+        : compileEnStudyNotes(opts.text, validated.data, { sourceTitle: '', sourceUrl: '' });
       if (compiled.vocabNotes.length === 0 && compiled.errors.length > 0) {
         return { ok: false as const, parseFailed: false as const, error: compiled.errors[0]! };
       }
@@ -154,10 +186,9 @@ export async function analyzeSentence(opts: {
     }
     const validated = validateZhToEnPayload(parsed);
     if (!validated.ok) return { ...validated, parseFailed: false as const };
-    const compiled = compileZhToEnNotes(opts.text, validated.data, {
-      sourceTitle: '',
-      sourceUrl: '',
-    });
+    const compiled = isSpeakMode
+      ? compileSpeakChunkZhNotes(opts.text, validated.data, { sourceTitle: '', sourceUrl: '' })
+      : compileZhToEnNotes(opts.text, validated.data, { sourceTitle: '', sourceUrl: '' });
     if (!compiled.primaryNote) {
       return {
         ok: false as const,
@@ -213,7 +244,7 @@ export async function analyzeSentence(opts: {
     systemPrompt,
     messages: repairMessages,
     schema,
-    schemaName: isEn ? 'en_study_v1' : 'zh_to_en_v1',
+    schemaName,
     omitResponseFormat: firstWasEmpty && opts.settings.structuredMode === 'json_object',
     maxTokens: ANALYSIS_MAX_TOKENS,
     signal: opts.signal,

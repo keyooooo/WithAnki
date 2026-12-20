@@ -190,17 +190,22 @@ export class AnkiClient {
     const statuses: Record<string, AnkiDupStatus> = {};
     if (unique.length === 0) return { ok: true, data: statuses };
 
-    // Use a single multi-action call to minimize round trips to AnkiConnect.
+    // Use a single multi-action call across both SpeakChunk v2 and classic TSC note types.
     const actions: { action: string; params: Record<string, unknown> }[] = [];
     for (const lemma of unique) {
-      const exactKey = makeTargetKey(lemma, sentencePlain);
+      const exactKey = escapeAnkiQuery(makeTargetKey(lemma, sentencePlain));
+      const escapedLemma = escapeAnkiQuery(lemma);
       actions.push({
         action: 'findNotes',
-        params: { query: `note:"${NOTE_TYPES.TSC}" "TargetKey:${escapeAnkiQuery(exactKey)}"` },
+        params: {
+          query: `(note:"${NOTE_TYPES.TSC}" "TargetKey:${exactKey}") OR (note:"${NOTE_TYPES.SPEAK_CHUNK}" "ChunkKey:${exactKey}")`,
+        },
       });
       actions.push({
         action: 'findNotes',
-        params: { query: `note:"${NOTE_TYPES.TSC}" "TargetDisplay:${escapeAnkiQuery(lemma)}"` },
+        params: {
+          query: `(note:"${NOTE_TYPES.TSC}" "TargetDisplay:${escapedLemma}") OR (note:"${NOTE_TYPES.SPEAK_CHUNK}" "ChunkDisplay:${escapedLemma}")`,
+        },
       });
     }
 

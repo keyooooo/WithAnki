@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { DiagnosticsStore } from '../../core/diagnostics';
 import { extractOriginPattern } from '../../core/settings-store';
 import {
+  type CardTemplateMode,
   type DisplayMode,
   getPresetById,
   LLM_PROVIDER_PRESETS,
@@ -149,7 +150,7 @@ export function SettingsDrawer({
       if (res.ok) {
         setMsg({
           kind: 'ok',
-          text: `AnkiConnect 已连通，3 套模板就绪（${res.data.models.join(' / ')}）。`,
+          text: `AnkiConnect 已连通，${res.data.models.length} 套模板就绪（${res.data.models.join(' / ')}）。`,
         });
       } else {
         const detail = res.error.detail ? ` (${res.error.detail.slice(0, 120)})` : '';
@@ -338,14 +339,35 @@ export function SettingsDrawer({
         </div>
       </div>
 
-      <div class="field-group">
-        <label for="wa-anki-key">AnkiConnect API Key（未启用请留空）</label>
-        <input
-          id="wa-anki-key"
-          type="password"
-          value={draft.ankiApiKey}
-          onInput={(e) => setDraft({ ...draft, ankiApiKey: (e.target as HTMLInputElement).value })}
-        />
+      <div class="field-grid">
+        <div class="field-group">
+          <label for="wa-card-mode">卡片模板体系</label>
+          <select
+            id="wa-card-mode"
+            value={draft.cardMode}
+            onChange={(e) =>
+              setDraft({
+                ...draft,
+                cardMode: (e.target as HTMLSelectElement).value as CardTemplateMode,
+              })
+            }
+          >
+            <option value="speak_chunk">口语语块双轨（推荐 · SpeakChunk v2）</option>
+            <option value="classic">经典阅读与语法（TSC + Cloze）</option>
+          </select>
+        </div>
+
+        <div class="field-group">
+          <label for="wa-anki-key">AnkiConnect API Key（未启用留空）</label>
+          <input
+            id="wa-anki-key"
+            type="password"
+            value={draft.ankiApiKey}
+            onInput={(e) =>
+              setDraft({ ...draft, ankiApiKey: (e.target as HTMLInputElement).value })
+            }
+          />
+        </div>
       </div>
 
       <div class="row" style="margin-bottom:4px;">

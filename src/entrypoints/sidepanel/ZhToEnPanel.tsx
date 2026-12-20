@@ -1,18 +1,26 @@
 import { useEffect, useState } from 'preact/hooks';
 import type { CompiledPhraseEntry } from '../../core/compiler';
-import type { CompiledNote, FollowupTurn, ZhToEnLlmPayload } from '../../shared/contracts';
+import type {
+  CardTemplateMode,
+  CompiledNote,
+  FollowupTurn,
+  ZhToEnLlmPayload,
+} from '../../shared/contracts';
 import { FollowupBox } from './FollowupBox';
 import { phraseCheckKey, ZH_PRIMARY_CHECK_KEY } from './session-bridge';
 
 interface ZhToEnPanelProps {
   chineseSentence: string;
+  cardMode: CardTemplateMode;
   payload: ZhToEnLlmPayload;
   primaryNote: CompiledNote | null;
   phraseEntries: CompiledPhraseEntry[];
   checkedIds: Record<string, boolean>;
+  zhContextCard: boolean;
   followups: FollowupTurn[];
   followupBusy: boolean;
   onToggleNote: (checkKey: string) => void;
+  onToggleZhContextCard: () => void;
   onUpdateEnglish: (nextEn: string) => void;
   onSwapWithAlt: () => void;
   onAskFollowup: (question: string) => void;
@@ -28,6 +36,7 @@ export function ZhToEnPanel(props: ZhToEnPanelProps) {
   const [quoteExpanded, setQuoteExpanded] = useState(false);
   const [copiedEn, setCopiedEn] = useState(false);
   const isLongQuote = props.chineseSentence.length > 48;
+  const isSpeakMode = props.cardMode !== 'classic';
 
   useEffect(() => {
     if (!copiedEn) return;
@@ -42,6 +51,7 @@ export function ZhToEnPanel(props: ZhToEnPanelProps) {
           <div class="between" style="margin-bottom:3px;">
             <span class="muted">原中文</span>
             <div class="row">
+              {props.payload.sc && <span class="pill">{props.payload.sc}</span>}
               <span class="pill">{REG_LABELS[props.payload.reg] ?? props.payload.reg}</span>
               {isLongQuote && (
                 <button type="button" class="link-btn" onClick={() => setQuoteExpanded((v) => !v)}>
@@ -85,6 +95,11 @@ export function ZhToEnPanel(props: ZhToEnPanelProps) {
           />
         </div>
 
+        {props.payload.snd && (
+          <div class="muted" style="margin-bottom:5px;">
+            连读/重音：{props.payload.snd}
+          </div>
+        )}
         {props.payload.alt && (
           <div class="muted" style="margin-bottom:5px;">
             替换说法：{props.payload.alt}
@@ -99,15 +114,29 @@ export function ZhToEnPanel(props: ZhToEnPanelProps) {
         <div class="item-list">
           {props.primaryNote && (
             <div class="item-row">
-              <label class="row" style="cursor:pointer;">
-                <input
-                  type="checkbox"
-                  checked={Boolean(props.checkedIds[ZH_PRIMARY_CHECK_KEY])}
-                  onChange={() => props.onToggleNote(ZH_PRIMARY_CHECK_KEY)}
-                />
-                <strong>中译地道英文主卡</strong>
-                <span class="pill ok">正面中文 → 背面英文 + 语音</span>
-              </label>
+              <div class="between">
+                <label class="row" style="cursor:pointer;">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(props.checkedIds[ZH_PRIMARY_CHECK_KEY])}
+                    onChange={() => props.onToggleNote(ZH_PRIMARY_CHECK_KEY)}
+                  />
+                  <strong>{isSpeakMode ? '场景开口主卡' : '中译地道英文主卡'}</strong>
+                  <span class="pill ok">
+                    {isSpeakMode ? '看场景意图 → 开口说 + 原声跟读' : '正面中文 → 背面英文 + 语音'}
+                  </span>
+                </label>
+              </div>
+              {isSpeakMode && (
+                <label class="row" style="margin-left:24px;margin-top:3px;cursor:pointer;">
+                  <input
+                    type="checkbox"
+                    checked={props.zhContextCard}
+                    onChange={props.onToggleZhContextCard}
+                  />
+                  <span class="muted">同时生成 Card 1 听句认词卡（隔天出现）</span>
+                </label>
+              )}
             </div>
           )}
 
@@ -122,8 +151,10 @@ export function ZhToEnPanel(props: ZhToEnPanelProps) {
                     onChange={() => props.onToggleNote(checkKey)}
                   />
                   <strong>{note.label}</strong>
-                  <span class="muted">{note.fields.MeaningContext}</span>
-                  <span class="pill">短语卡</span>
+                  <span class="muted">
+                    {note.fields.MeaningSimple ?? note.fields.MeaningContext}
+                  </span>
+                  <span class="pill">{isSpeakMode ? '语块跟读卡' : '短语认读卡'}</span>
                 </label>
               </div>
             );

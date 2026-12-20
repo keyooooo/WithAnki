@@ -37,6 +37,12 @@ interface SessionActionsParams {
   setEnPayload: (fn: (prev: EnStudyLlmPayload | null) => EnStudyLlmPayload | null) => void;
   setZhPayload: (fn: (prev: ZhToEnLlmPayload | null) => ZhToEnLlmPayload | null) => void;
   setCheckedIds: (fn: (prev: Record<string, boolean>) => Record<string, boolean>) => void;
+  setSpeakOpts: (
+    fn: (prev: { cards: Record<number, boolean>; zhCtx: boolean }) => {
+      cards: Record<number, boolean>;
+      zhCtx: boolean;
+    },
+  ) => void;
   setUsage: (fn: (prev: TokenUsage | null) => TokenUsage | null) => void;
 }
 
@@ -57,6 +63,22 @@ export function useSessionActions(params: SessionActionsParams) {
     followupAbortRef.current?.abort();
     setFollowupBusy(false);
   }, []);
+
+  const toggleSpeakCard = useCallback(
+    (itemIndex: number, fallbackCurrent: boolean) => {
+      setImportSummary(null);
+      params.setSpeakOpts((prev) => ({
+        ...prev,
+        cards: { ...prev.cards, [itemIndex]: !(prev.cards[itemIndex] ?? fallbackCurrent) },
+      }));
+    },
+    [params.setSpeakOpts],
+  );
+
+  const toggleZhContextCard = useCallback(() => {
+    setImportSummary(null);
+    params.setSpeakOpts((prev) => ({ ...prev, zhCtx: !prev.zhCtx }));
+  }, [params.setSpeakOpts]);
 
   const toggleNote = useCallback(
     (checkKey: string) => {
@@ -233,6 +255,8 @@ export function useSessionActions(params: SessionActionsParams) {
     cancelFollowup,
     toggleNote,
     setNotesChecked,
+    toggleSpeakCard,
+    toggleZhContextCard,
     updateEnItemMeaning,
     updateZhEnglish,
     swapZhWithAlt,

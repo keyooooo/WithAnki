@@ -331,4 +331,64 @@ describe('LLM multi-provider client, repair cap, Ollama 403, and follow-up limit
       expect(res.error.detail).toContain('finish_reason=length');
     }
   });
+
+  it('dispatches speaking-first prompt/schema and preserves sc/snd/spk/spkZh/alt in default speak_chunk mode', async () => {
+    let sentBody: Record<string, unknown> = {};
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      sentBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content: JSON.stringify({
+                  tr: '下班后我会弹电吉他。',
+                  gr: '日常聊业余爱好的自然说法',
+                  items: [
+                    {
+                      k: 'off the clock',
+                      pos: 'phr.',
+                      m: '下班后；工作之余',
+                      sp: [{ t: 'off the clock', n: 1 }],
+                      ex: '',
+                      sc: '日常闲聊',
+                      snd: '连读 off-the',
+                      spk: "I'm off the clock after six.",
+                      spkZh: '告诉朋友你六点以后就下班自由了',
+                      alt: 'after work',
+                    },
+                  ],
+                  clz: null,
+                }),
+              },
+            },
+          ],
+          usage: { prompt_tokens: 210, completion_tokens: 120 },
+        }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+
+    const res = await analyzeSentence({
+      mode: 'en_study',
+      text: 'I play guitar off the clock.',
+      settings: makeSettings({ cardMode: 'speak_chunk', structuredMode: 'json_schema' }),
+      fetchImpl: fetchMock,
+    });
+
+    expect(res.ok).toBe(true);
+    const rf = sentBody.response_format as { json_schema?: { name?: string } };
+    expect(rf?.json_schema?.name).toBe('en_speak_v2');
+    if (res.ok) {
+      expect(res.data.payload.items[0]).toMatchObject({
+        k: 'off the clock',
+        sc: '日常闲聊',
+        snd: '连读 off-the',
+        spk: "I'm off the clock after six.",
+        spkZh: '告诉朋友你六点以后就下班自由了',
+        alt: 'after work',
+      });
+    }
+  });
 });
