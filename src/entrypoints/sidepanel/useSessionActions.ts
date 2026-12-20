@@ -60,13 +60,27 @@ export function useSessionActions(params: SessionActionsParams) {
 
   const toggleNote = useCallback(
     (checkKey: string) => {
+      setImportSummary(null);
       params.setCheckedIds((prev) => ({ ...prev, [checkKey]: !prev[checkKey] }));
+    },
+    [params.setCheckedIds],
+  );
+
+  const setNotesChecked = useCallback(
+    (keys: readonly string[], checked: boolean) => {
+      setImportSummary(null);
+      params.setCheckedIds((prev) => {
+        const next = { ...prev };
+        for (const k of keys) next[k] = checked;
+        return next;
+      });
     },
     [params.setCheckedIds],
   );
 
   const updateEnItemMeaning = useCallback(
     (index: number, nextMeaning: string) => {
+      setImportSummary(null);
       params.setEnPayload((prev) => {
         if (!prev) return prev;
         const next: EnStudyLlmPayload = {
@@ -82,6 +96,7 @@ export function useSessionActions(params: SessionActionsParams) {
 
   const updateZhEnglish = useCallback(
     (nextEn: string) => {
+      setImportSummary(null);
       params.setZhPayload((prev) => {
         if (!prev) return prev;
         const next = { ...prev, en: nextEn };
@@ -93,6 +108,7 @@ export function useSessionActions(params: SessionActionsParams) {
   );
 
   const swapZhWithAlt = useCallback(() => {
+    setImportSummary(null);
     params.setZhPayload((prev) => {
       if (!prev?.alt?.trim()) return prev;
       const next = { ...prev, en: prev.alt.trim(), alt: prev.en };
@@ -216,6 +232,7 @@ export function useSessionActions(params: SessionActionsParams) {
     resetInteractionState,
     cancelFollowup,
     toggleNote,
+    setNotesChecked,
     updateEnItemMeaning,
     updateZhEnglish,
     swapZhWithAlt,

@@ -126,7 +126,9 @@ export default defineContentScript({
     let uiPrefs: UiPrefs = { ...DEFAULT_UI_PREFS };
     let latestSnapshot: SelectionSnapshot | null = null;
     let latestRect: SimpleRect | null = null;
+    let latestAnchorNode: Node | null = null;
     let lastPinnedFingerprint: string | null = null;
+    let buttonVisible = false;
     let host: HTMLDivElement | null = null;
     let button: HTMLButtonElement | null = null;
     let toast: HTMLDivElement | null = null;
@@ -301,6 +303,8 @@ export default defineContentScript({
     }
 
     function hideButton(): void {
+      if (!buttonVisible) return;
+      buttonVisible = false;
       if (button) button.style.display = 'none';
     }
 
@@ -316,6 +320,7 @@ export default defineContentScript({
       button.style.left = `${pos.left}px`;
       button.style.top = `${pos.top}px`;
       button.style.display = 'inline-flex';
+      buttonVisible = true;
     }
 
     function scheduleSelectionCapture(altHeld: boolean): void {
@@ -326,6 +331,7 @@ export default defineContentScript({
           if (latestSnapshot) {
             latestSnapshot = null;
             latestRect = null;
+            latestAnchorNode = null;
             lastPinnedFingerprint = null;
             safeSendMessage({ type: 'CLEAR_ACTIVE_SELECTION' });
           }
@@ -334,6 +340,7 @@ export default defineContentScript({
         }
         latestSnapshot = snap;
         latestRect = readSelectionRect();
+        latestAnchorNode = window.getSelection()?.anchorNode ?? null;
         safeSendMessage({ type: 'CACHE_ACTIVE_SELECTION', payload: snap });
 
         // If floating window is pinned open, auto-refresh on NEW selections only (prevent duplicate LLM burn).
@@ -388,5 +395,24 @@ export default defineContentScript({
       if (host && e.target === host) return;
       hideButton();
     });
+
+    // Dismiss floating trigger pill only when the viewport or an ancestor of the selection scrolls.
+    window.addEventListener(
+      'scroll',
+      (e) => {
+        if (!buttonVisible) return;
+        const t = e.target;
+        if (
+          t === document ||
+          t === window ||
+          t === document.documentElement ||
+          t === document.body ||
+          (t instanceof Node && latestAnchorNode !== null && t.contains(latestAnchorNode))
+        ) {
+          hideButton();
+        }
+      },
+      { passive: true, capture: true },
+    );
   },
 });

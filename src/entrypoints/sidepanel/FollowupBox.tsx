@@ -13,12 +13,10 @@ export function FollowupBox({ hint, placeholder, followups, busy, onAsk }: Follo
   const [question, setQuestion] = useState('');
 
   return (
-    <div class="card">
-      <div class="muted" style="margin-bottom:6px;">
-        {hint}
-      </div>
+    <div class="card tight">
       <form
         class="row"
+        aria-label={hint}
         onSubmit={(e) => {
           e.preventDefault();
           if (!question.trim() || busy) return;
@@ -28,7 +26,7 @@ export function FollowupBox({ hint, placeholder, followups, busy, onAsk }: Follo
       >
         <input
           type="text"
-          style="flex:1;"
+          style="flex:1;min-width:0;"
           placeholder={placeholder}
           value={question}
           onInput={(e) => setQuestion((e.target as HTMLInputElement).value)}

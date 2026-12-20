@@ -194,4 +194,116 @@ describe('import-orchestrator invariants', () => {
     expect(summary.outcomes[0]?.status).toBe('failed');
     expect(summary.outcomes[0]?.errorCode).toBe('QUEUE_STORAGE_ERROR');
   });
+
+  it('queues mid-batch ANKI_EDITOR_LOCKED notes offline without rolling back healthy siblings', async () => {
+    let addCalls = 0;
+    const transport: AnkiTransport = {
+      async invoke<T>(action: string, params?: Record<string, unknown>): Promise<Result<T>> {
+        if (action === 'createDeck') return { ok: true, data: 1 as T };
+        if (action === 'modelNames') return { ok: true, data: [NOTE_TYPES.TSC] as T };
+        if (action === 'modelFieldNames')
+          return { ok: true, data: [...NOTE_TYPE_FIELDS[NOTE_TYPES.TSC]] as T };
+        if (action === 'canAddNotesWithErrorDetail') {
+          const list = (params?.notes as unknown[]) ?? [];
+          return { ok: true, data: list.map(() => ({ canAdd: true, error: null })) as T };
+        }
+        if (action === 'addNote') {
+          addCalls += 1;
+          if (addCalls === 2) {
+            return {
+              ok: false,
+              error: {
+                code: 'ANKI_EDITOR_LOCKED',
+                message: 'note is currently being edited',
+                retryable: true,
+              },
+            };
+          }
+          return { ok: true, data: (100 + addCalls) as T };
+        }
+        return { ok: true, data: null as T };
+      },
+    };
+
+    const queue = new OfflineQueueStore(null);
+    const summary = await runImportBatch(
+      'WithAnki::English',
+      makeNotes(2),
+      'We take freedom for granted.',
+      DEFAULT_SETTINGS,
+      { anki: new AnkiClient(transport), queue },
+    );
+
+    expect(summary.outcomes[0]?.status).toBe('imported');
+    expect(summary.outcomes[1]?.status).toBe('queued_offline');
+    expect(summary.outcomes[1]?.errorCode).toBe('ANKI_EDITOR_LOCKED');
+    expect(await queue.list()).toHaveLength(1);
+  });
+
+  it('batch-enqueues remaining siblings on mid-batch ANKI_UNREACHABLE and marks failed without re-enqueue during offline sync', async () => {
+    let addCalls = 0;
+    const midCrashTransport: AnkiTransport = {
+      async invoke<T>(action: string, params?: Record<string, unknown>): Promise<Result<T>> {
+        if (action === 'createDeck') return { ok: true, data: 1 as T };
+        if (action === 'modelNames') {
+          return { ok: true, data: [NOTE_TYPES.TSC, NOTE_TYPES.GRAMMAR_CLOZE] as T };
+        }
+        if (action === 'modelFieldNames') {
+          const name = params?.modelName as keyof typeof NOTE_TYPE_FIELDS;
+          return { ok: true, data: [...NOTE_TYPE_FIELDS[name]] as T };
+        }
+        if (action === 'canAddNotesWithErrorDetail') {
+          const list = (params?.notes as unknown[]) ?? [];
+          return { ok: true, data: list.map(() => ({ canAdd: true, error: null })) as T };
+        }
+        if (action === 'addNote') {
+          addCalls += 1;
+          if (addCalls === 1) return { ok: true, data: 101 as T };
+          return {
+            ok: false,
+            error: { code: 'ANKI_UNREACHABLE', message: 'Anki closed', retryable: true },
+          };
+        }
+        return { ok: true, data: null as T };
+      },
+    };
+
+    const queue = new OfflineQueueStore(null);
+    const summary = await runImportBatch(
+      'WithAnki::English',
+      makeNotes(3),
+      'We take freedom for granted.',
+      DEFAULT_SETTINGS,
+      { anki: new AnkiClient(midCrashTransport), queue },
+    );
+
+    // Stops immediately after 2nd addNote fails unreachable; queues notes #2 and #3 in one shot
+    expect(addCalls).toBe(2);
+    expect(summary.outcomes.map((o) => o.status)).toEqual([
+      'imported',
+      'queued_offline',
+      'queued_offline',
+    ]);
+    expect(await queue.list()).toHaveLength(2);
+
+    // Syncing while Anki stays locked/unreachable must NOT re-enqueue or loop; marks failed + lastErrorCode
+    const lockedTransport: AnkiTransport = {
+      async invoke<T>(): Promise<Result<T>> {
+        return {
+          ok: false,
+          error: { code: 'ANKI_EDITOR_LOCKED', message: 'editor locked', retryable: true },
+        };
+      },
+    };
+    const syncRes = await syncOfflineQueueItems(DEFAULT_SETTINGS, {
+      anki: new AnkiClient(lockedTransport),
+      queue,
+    });
+    expect(syncRes).toEqual({ synced: 0, duplicates: 0, failed: 2, remaining: 2 });
+    const remaining = await queue.list();
+    expect(remaining).toHaveLength(2);
+    expect(
+      remaining.every((r) => r.status === 'failed' && r.lastErrorCode === 'ANKI_EDITOR_LOCKED'),
+    ).toBe(true);
+  });
 });

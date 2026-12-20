@@ -26,6 +26,86 @@ export interface ImportOrchestratorDeps {
   markMultiCardTipShown?: () => Promise<void>;
 }
 
+function isOfflineQueueableError(code: ErrorCode): boolean {
+  return code === 'ANKI_UNREACHABLE' || code === 'ANKI_EDITOR_LOCKED';
+}
+
+async function enqueueOfflineOutcomes(
+  deckName: string,
+  notes: readonly CompiledNote[],
+  reasonCode: ErrorCode,
+  startedAt: number,
+  deps: ImportOrchestratorDeps,
+): Promise<ImportItemOutcome[]> {
+  const enqRes = await deps.queue.enqueue(deckName, notes);
+  if (!enqRes.ok) {
+    await deps.diagnostics?.record({
+      ts: Date.now(),
+      scope: 'queue',
+      action: 'enqueue_offline_batch',
+      ok: false,
+      durationMs: Date.now() - startedAt,
+      errorCode: enqRes.error.code,
+      meta: { count: notes.length },
+    });
+    return notes.map((n) => ({
+      noteId: n.id,
+      label: n.label,
+      status: 'failed',
+      errorCode: enqRes.error.code,
+      message: enqRes.error.message,
+    }));
+  }
+  await deps.diagnostics?.record({
+    ts: Date.now(),
+    scope: 'queue',
+    action: 'enqueue_offline_batch',
+    ok: true,
+    durationMs: Date.now() - startedAt,
+    errorCode: reasonCode,
+    meta: { count: notes.length },
+  });
+  const reasonMsg =
+    reasonCode === 'ANKI_EDITOR_LOCKED'
+      ? 'Anki 编辑窗口占用，已存入离线待同步队列。'
+      : 'Anki 未运行，已存入离线待同步队列。';
+  return notes.map((n) => ({
+    noteId: n.id,
+    label: n.label,
+    status: 'queued_offline',
+    errorCode: reasonCode,
+    message: reasonMsg,
+  }));
+}
+
+async function handlePrecheckFailure(
+  deckName: string,
+  notes: readonly CompiledNote[],
+  error: { code: ErrorCode; message: string },
+  allowOfflineEnqueue: boolean,
+  startedAt: number,
+  deps: ImportOrchestratorDeps,
+): Promise<ImportBatchSummary> {
+  if (isOfflineQueueableError(error.code) && allowOfflineEnqueue) {
+    return {
+      outcomes: await enqueueOfflineOutcomes(deckName, notes, error.code, startedAt, deps),
+      ttsUsed: 'skipped',
+      showMultiCardTip: false,
+    };
+  }
+  return {
+    outcomes: notes.map((n) => ({
+      noteId: n.id,
+      label: n.label,
+      status: 'failed',
+      errorCode: error.code,
+      message: error.message,
+    })),
+    ttsUsed: 'skipped',
+    showMultiCardTip: false,
+  };
+}
+
 export async function runImportBatch(
   deckName: string,
   notes: readonly CompiledNote[],
@@ -45,96 +125,42 @@ export async function runImportBatch(
   // Step 1: Ensure deck & required note types exist.
   const deckRes = await deps.anki.ensureDeck(deckName);
   if (!deckRes.ok) {
-    if (deckRes.error.code === 'ANKI_UNREACHABLE' && allowOfflineEnqueue) {
-      const enqRes = await deps.queue.enqueue(deckName, notes);
-      if (!enqRes.ok) {
-        await deps.diagnostics?.record({
-          ts: Date.now(),
-          scope: 'queue',
-          action: 'enqueue_offline_batch',
-          ok: false,
-          durationMs: Date.now() - startedAt,
-          errorCode: enqRes.error.code,
-          meta: { count: notes.length },
-        });
-        return {
-          outcomes: notes.map((n) => ({
-            noteId: n.id,
-            label: n.label,
-            status: 'failed',
-            errorCode: enqRes.error.code,
-            message: enqRes.error.message,
-          })),
-          ttsUsed: 'skipped',
-          showMultiCardTip: false,
-        };
-      }
-      await deps.diagnostics?.record({
-        ts: Date.now(),
-        scope: 'queue',
-        action: 'enqueue_offline_batch',
-        ok: true,
-        durationMs: Date.now() - startedAt,
-        errorCode: 'ANKI_UNREACHABLE',
-        meta: { count: notes.length },
-      });
-      return {
-        outcomes: notes.map((n) => ({
-          noteId: n.id,
-          label: n.label,
-          status: 'queued_offline',
-          errorCode: 'ANKI_UNREACHABLE',
-          message: 'Anki 未运行，已存入离线待同步队列。',
-        })),
-        ttsUsed: 'skipped',
-        showMultiCardTip: false,
-      };
-    }
-    return {
-      outcomes: notes.map((n) => ({
-        noteId: n.id,
-        label: n.label,
-        status: 'failed',
-        errorCode: deckRes.error.code,
-        message: deckRes.error.message,
-      })),
-      ttsUsed: 'skipped',
-      showMultiCardTip: false,
-    };
+    return handlePrecheckFailure(
+      deckName,
+      notes,
+      deckRes.error,
+      allowOfflineEnqueue,
+      startedAt,
+      deps,
+    );
   }
 
   const neededModels = [...new Set(notes.map((n) => n.modelName))] as NoteTypeName[];
   for (const modelName of neededModels) {
     const modelRes = await deps.anki.ensureNoteType(modelName);
     if (!modelRes.ok) {
-      return {
-        outcomes: notes.map((n) => ({
-          noteId: n.id,
-          label: n.label,
-          status: 'failed',
-          errorCode: modelRes.error.code,
-          message: modelRes.error.message,
-        })),
-        ttsUsed: 'skipped',
-        showMultiCardTip: false,
-      };
+      return handlePrecheckFailure(
+        deckName,
+        notes,
+        modelRes.error,
+        allowOfflineEnqueue,
+        startedAt,
+        deps,
+      );
     }
   }
 
   // Step 2: Pre-check duplicates BEFORE synthesizing any TTS audio (zero wasted TTS quota).
   const checkRes = await deps.anki.checkAddable(deckName, notes);
   if (!checkRes.ok) {
-    return {
-      outcomes: notes.map((n) => ({
-        noteId: n.id,
-        label: n.label,
-        status: 'failed',
-        errorCode: checkRes.error.code,
-        message: checkRes.error.message,
-      })),
-      ttsUsed: 'skipped',
-      showMultiCardTip: false,
-    };
+    return handlePrecheckFailure(
+      deckName,
+      notes,
+      checkRes.error,
+      allowOfflineEnqueue,
+      startedAt,
+      deps,
+    );
   }
 
   for (const dup of checkRes.data.duplicates) {
@@ -199,7 +225,12 @@ export async function runImportBatch(
 
   // Step 4: Write each addable note individually so one failure never rolls back healthy siblings.
   let importedCount = 0;
-  for (const note of addable) {
+  let dupInAddCount = 0;
+  let queuedCount = 0;
+  let firstErrorCode: ErrorCode | undefined;
+
+  for (let i = 0; i < addable.length; i += 1) {
+    const note = addable[i]!;
     const finalNote: CompiledNote =
       audioFieldTag && 'AudioSentence' in note.fields
         ? { ...note, fields: { ...note.fields, AudioSentence: audioFieldTag } }
@@ -209,6 +240,7 @@ export async function runImportBatch(
       importedCount += 1;
       outcomes.push({ noteId: note.id, label: note.label, status: 'imported' });
     } else if (addRes.error.code === 'ANKI_DUPLICATE') {
+      dupInAddCount += 1;
       outcomes.push({
         noteId: note.id,
         label: note.label,
@@ -216,7 +248,22 @@ export async function runImportBatch(
         errorCode: 'ANKI_DUPLICATE',
         message: '重复卡片已跳过。',
       });
+    } else if (isOfflineQueueableError(addRes.error.code) && allowOfflineEnqueue) {
+      firstErrorCode ??= addRes.error.code;
+      // If Anki became unreachable mid-batch, enqueue all remaining notes in one shot.
+      const batchToQueue = addRes.error.code === 'ANKI_UNREACHABLE' ? addable.slice(i) : [note];
+      const queued = await enqueueOfflineOutcomes(
+        deckName,
+        batchToQueue,
+        addRes.error.code,
+        startedAt,
+        deps,
+      );
+      queuedCount += queued.filter((o) => o.status === 'queued_offline').length;
+      outcomes.push(...queued);
+      if (addRes.error.code === 'ANKI_UNREACHABLE') break;
     } else {
+      firstErrorCode ??= addRes.error.code;
       outcomes.push({
         noteId: note.id,
         label: note.label,
@@ -241,10 +288,11 @@ export async function runImportBatch(
       ts: Date.now(),
       scope: 'anki',
       action: 'import_batch',
-      ok: importedCount > 0 || checkRes.data.duplicates.length > 0,
+      ok:
+        importedCount > 0 || checkRes.data.duplicates.length + dupInAddCount > 0 || queuedCount > 0,
       durationMs: Date.now() - startedAt,
-      errorCode: ttsWarning,
-      meta: { importedCount, total: notes.length, ttsUsed },
+      errorCode: firstErrorCode ?? ttsWarning,
+      meta: { importedCount, queuedCount, total: notes.length, ttsUsed },
     },
     [settings.ankiApiKey, settings.azureTtsKey],
   );

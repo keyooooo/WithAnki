@@ -474,6 +474,7 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
     compiledBundle,
     selectedNotes,
     toggleNote: actions.toggleNote,
+    setNotesChecked: actions.setNotesChecked,
     updateEnItemMeaning: actions.updateEnItemMeaning,
     updateZhEnglish: actions.updateZhEnglish,
     swapZhWithAlt: actions.swapZhWithAlt,

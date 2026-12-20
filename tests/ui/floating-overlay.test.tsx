@@ -114,6 +114,12 @@ describe('Floating window overlay, Read Frog anti-collision, and UI_PREFS isolat
       expect(Number.parseFloat(winEl.style.left)).toBeLessThanOrEqual(600 - 396);
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 });
 
+      // Double-clicking the title bar resets dragged position cleanly to default right-edge anchor
+      winEl.style.left = '20px';
+      const bar = host.shadowRoot?.querySelector('.wa-bar') as HTMLDivElement;
+      bar.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      expect(Number.parseFloat(winEl.style.left)).toBeGreaterThan(500);
+
       // Valid CLOSE message from iframe while pinned is ignored
       window.dispatchEvent(
         new MessageEvent('message', {

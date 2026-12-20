@@ -114,6 +114,10 @@ export function computeFloatingRect(
 
 export const FLOAT_STYLES = `
   :host { all: initial; color-scheme: light dark; }
+  @keyframes wa-pop-in {
+    from { opacity: 0; transform: translateY(4px) scale(0.99); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
   .wa-win {
     position: fixed;
     pointer-events: auto;
@@ -122,18 +126,22 @@ export const FLOAT_STYLES = `
     border-radius: 12px;
     overflow: hidden;
     background: #ffffff;
-    border: 1px solid rgba(15, 23, 42, 0.14);
-    box-shadow: 0 18px 46px rgba(15, 23, 42, 0.22), 0 4px 14px rgba(15, 23, 42, 0.10);
+    border: 1px solid rgba(15, 23, 42, 0.12);
+    box-shadow: 0 20px 48px rgba(15, 23, 42, 0.20), 0 4px 14px rgba(15, 23, 42, 0.08);
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans CJK SC", sans-serif;
     color: #18181b;
+    animation: wa-pop-in 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .wa-win { animation: none; }
   }
   .wa-bar {
-    height: 36px;
-    flex: 0 0 36px;
+    height: 34px;
+    flex: 0 0 34px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 8px 0 12px;
+    padding: 0 6px 0 11px;
     background: #f8fafc;
     border-bottom: 1px solid rgba(15, 23, 42, 0.08);
     cursor: grab;
@@ -144,17 +152,16 @@ export const FLOAT_STYLES = `
   .wa-title {
     display: flex;
     align-items: center;
-    gap: 7px;
-    font-size: 13px;
+    gap: 6px;
+    font-size: 12.5px;
     font-weight: 700;
     letter-spacing: -0.01em;
   }
   .wa-dot {
-    width: 8px;
-    height: 8px;
+    width: 7px;
+    height: 7px;
     border-radius: 999px;
     background: #2563eb;
-    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.22);
   }
   .wa-actions { display: flex; align-items: center; gap: 2px; }
   .wa-ctl {
@@ -164,27 +171,29 @@ export const FLOAT_STYLES = `
     border-radius: 6px;
     background: transparent;
     color: #52525b;
-    font-size: 13px;
-    line-height: 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
     padding: 0;
+    transition: background 120ms ease, color 120ms ease;
   }
   .wa-ctl:hover { background: rgba(15, 23, 42, 0.07); color: #18181b; }
+  .wa-ctl:focus-visible { outline: 2px solid #2563eb; outline-offset: -2px; }
   .wa-ctl.pinned { background: #dbeafe; color: #1d4ed8; }
+  .wa-ctl svg { width: 14px; height: 14px; display: block; }
   .wa-frame { flex: 1; width: 100%; height: 100%; border: 0; display: block; background: transparent; }
   @media (prefers-color-scheme: dark) {
     .wa-win {
       background: #18181b;
-      border-color: #2e2e34;
+      border-color: #2e2e36;
       box-shadow: 0 22px 54px rgba(0, 0, 0, 0.55), 0 4px 16px rgba(0, 0, 0, 0.35);
       color: #e4e4e7;
     }
-    .wa-bar { background: #1f1f24; border-bottom-color: #2e2e34; }
+    .wa-bar { background: #1c1c21; border-bottom-color: #2c2c34; }
     .wa-ctl { color: #a1a1aa; }
     .wa-ctl:hover { background: #2c2c34; color: #f4f4f5; }
-    .wa-ctl.pinned { background: #1d3a73; color: #93c5fd; }
+    .wa-ctl:focus-visible { outline-color: #3b82f6; }
+    .wa-ctl.pinned { background: #1e3a6e; color: #93c5fd; }
   }
 `;
