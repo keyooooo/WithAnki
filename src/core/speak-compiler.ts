@@ -6,20 +6,26 @@ import {
   makeTargetKey,
   makeZhToEnKey,
   NOTE_TYPES,
+  REGISTER_LABELS,
   type SourceContext,
   type ZhToEnLlmPayload,
 } from '../shared/contracts';
-import {
-  type CompiledPhraseEntry,
-  type CompiledVocabEntry,
-  type CompileEnStudyResult,
-  type CompileZhToEnResult,
-  compileHighlightedHtml,
-  escapeHtml,
-  sanitizePlainField,
+import type {
+  CompiledPhraseEntry,
+  CompiledVocabEntry,
+  CompileEnStudyResult,
+  CompileZhToEnResult,
 } from './compiler';
 import { normalizeTypography } from './sentence';
 import { buildSpeakCueHint } from './speak-cue';
+import {
+  compileHighlightedHtml,
+  compileNonOverlappingHighlights,
+  disambiguateKey,
+  escapeHtml,
+  formatSourceMeta,
+  sanitizePlainField,
+} from './text-match';
 
 export { buildSpeakCueHint } from './speak-cue';
 
@@ -29,13 +35,6 @@ function truncateAtWord(text: string, maxLen: number): string {
   const spaceIdx = cut.lastIndexOf(' ');
   const safe = spaceIdx > Math.floor(maxLen * 0.5) ? cut.slice(0, spaceIdx) : cut;
   return `${safe.trimEnd()}…`;
-}
-
-function formatSourceMeta(ctx: SourceContext): string {
-  const parts: string[] = [];
-  if (ctx.sourceTitle.trim()) parts.push(sanitizePlainField(ctx.sourceTitle));
-  if (ctx.sourceUrl.trim()) parts.push(sanitizePlainField(ctx.sourceUrl));
-  return parts.join(' | ');
 }
 
 function highlightChunkInSpoken(
@@ -75,12 +74,6 @@ function highlightChunkInSpoken(
   return escapeHtml(spokenPlain);
 }
 
-const REG_LABELS: Record<ZhToEnLlmPayload['reg'], string> = {
-  casual: '口语 casual',
-  neutral: '自然 neutral',
-  formal: '正式 formal',
-};
-
 export function compileSpeakChunkEnNotes(
   rawSentence: string,
   payload: EnStudyLlmPayload,
@@ -88,35 +81,39 @@ export function compileSpeakChunkEnNotes(
   ipaByLemma: Readonly<Record<string, string>> = {},
   speakCardEnabled: Readonly<Record<number, boolean>> = {},
 ): CompileEnStudyResult {
-  const contextPlain = sanitizePlainField(rawSentence);
-  const groupTag = makeGroupTag(contextPlain);
+  // Preserve `<`/`>` in contextNorm so span matching aligns with exact LLM spans.
+  const contextNorm = normalizeTypography(rawSentence);
+  const groupTag = makeGroupTag(contextNorm);
   const sourceMeta = formatSourceMeta(ctx);
   const vocabNotes: CompiledNote[] = [];
   const vocabEntries: CompiledVocabEntry[] = [];
   const errors: AppError[] = [];
+  const usedKeys = new Set<string>();
 
   for (let idx = 0; idx < payload.items.length; idx += 1) {
     const item = payload.items[idx]!;
-    const contextHl = compileHighlightedHtml(contextPlain, item.sp);
+    const contextHl = compileHighlightedHtml(contextNorm, item.sp);
     if (!contextHl.ok) {
       errors.push(contextHl.error);
       continue;
     }
     const chunkDisplay = sanitizePlainField(item.k);
-    const chunkKey = makeTargetKey(chunkDisplay, contextPlain);
+    const chunkKey = disambiguateKey(makeTargetKey(chunkDisplay, contextNorm), usedKeys);
     const ipa = sanitizePlainField(ipaByLemma[chunkDisplay.toLowerCase()] ?? '');
     const soundTip = [ipa, sanitizePlainField(item.snd ?? '')].filter(Boolean).join(' · ');
     const rawSpeakPrompt = sanitizePlainField(item.spkZh ?? '');
     const enableSpeak = speakCardEnabled[idx] ?? Boolean(rawSpeakPrompt);
     const speakPrompt = enableSpeak ? rawSpeakPrompt || sanitizePlainField(payload.tr) : '';
-    // When force-enabling Card 2 without a dedicated spkZh, align Card 2 Back & Hint with contextPlain (payload.tr).
+    // When force-enabling Card 2 without a dedicated spkZh, align Card 2 Back & Hint with contextNorm (payload.tr).
     const alignToContext = enableSpeak && !rawSpeakPrompt && Boolean(speakPrompt);
-    const spokenPlain = alignToContext
-      ? contextPlain
-      : sanitizePlainField(item.spk ?? '') || contextPlain;
+    const customSpoken = normalizeTypography(item.spk ?? '');
+    const spokenPlain = alignToContext ? contextNorm : customSpoken || contextNorm;
+    // Avoid duplicating ContextMarked inside Card 1 Back echo box when Card 2 is OFF and no distinct spoken sentence exists.
     const spokenMarked =
-      spokenPlain === contextPlain
-        ? contextHl.data
+      spokenPlain === contextNorm
+        ? speakPrompt
+          ? contextHl.data
+          : ''
         : highlightChunkInSpoken(
             spokenPlain,
             chunkDisplay,
@@ -139,7 +136,7 @@ export function compileSpeakChunkEnNotes(
       modelName: NOTE_TYPES.SPEAK_CHUNK,
       label: chunkDisplay,
       sentencePlainForTts: spokenPlain,
-      contextSentenceForTts: contextPlain,
+      contextSentenceForTts: contextNorm,
       tags: ['withanki', 'withanki::speak-v2', groupTag],
       fields: {
         ChunkKey: chunkKey,
@@ -174,12 +171,11 @@ export function compileSpeakChunkZhNotes(
   enableContextOnPrimary = false,
 ): CompileZhToEnResult {
   const chinesePrompt = sanitizePlainField(rawChinese);
-  const englishPlain = sanitizePlainField(payload.en);
+  const englishNorm = normalizeTypography(payload.en);
   const sourceMeta = formatSourceMeta(ctx);
-  const groupTag = makeGroupTag(englishPlain);
-  const errors: AppError[] = [];
+  const groupTag = makeGroupTag(englishNorm);
 
-  if (!englishPlain) {
+  if (!englishNorm) {
     return {
       primaryNote: null,
       phraseNotes: [],
@@ -194,26 +190,14 @@ export function compileSpeakChunkZhNotes(
     };
   }
 
-  let englishMarked = escapeHtml(englishPlain);
-  const matched: { t: string; n: number; m: string; hlHtml: string; idx: number }[] = [];
-  for (let i = 0; i < payload.hl.length; i += 1) {
-    const h = payload.hl[i]!;
-    const single = compileHighlightedHtml(englishPlain, [{ t: h.t, n: h.n }]);
-    if (single.ok) matched.push({ ...h, hlHtml: single.data, idx: i });
-    else errors.push(single.error);
-  }
-  if (matched.length > 0) {
-    const combined = compileHighlightedHtml(
-      englishPlain,
-      matched.map((h) => ({ t: h.t, n: h.n })),
-    );
-    if (combined.ok) englishMarked = combined.data;
-    else errors.push(combined.error);
-  }
+  const { englishMarked, matched, errors } = compileNonOverlappingHighlights(
+    englishNorm,
+    payload.hl,
+  );
 
   const sceneParts = [
     sanitizePlainField(payload.sc ?? ''),
-    REG_LABELS[payload.reg] ?? REG_LABELS.neutral,
+    REGISTER_LABELS[payload.reg] ?? REGISTER_LABELS.neutral,
   ].filter(Boolean);
   const sceneTag = sceneParts.join(' · ');
 
@@ -237,18 +221,18 @@ export function compileSpeakChunkZhNotes(
   }
 
   const chunkDisplay =
-    matched.map((h) => sanitizePlainField(h.t)).join(' · ') || truncateAtWord(englishPlain, 36);
+    matched.map((h) => sanitizePlainField(h.t)).join(' · ') || truncateAtWord(englishNorm, 36);
   const meaningSimple = matched.map((h) => sanitizePlainField(h.m)).join('；') || chinesePrompt;
-  const sourceKey = makeZhToEnKey(chinesePrompt, englishPlain);
+  const sourceKey = makeZhToEnKey(chinesePrompt, englishNorm);
   // Guarantee Anki generates at least 1 card even if rawChinese stripped to empty.
   const enableContextFlag = enableContextOnPrimary || !chinesePrompt ? '1' : '';
 
   const primaryNote: CompiledNote = {
     id: sourceKey,
     modelName: NOTE_TYPES.SPEAK_CHUNK,
-    label: `场景开口: ${truncateAtWord(englishPlain, 36)}`,
-    sentencePlainForTts: englishPlain,
-    contextSentenceForTts: englishPlain,
+    label: `场景开口: ${truncateAtWord(englishNorm, 36)}`,
+    sentencePlainForTts: englishNorm,
+    contextSentenceForTts: englishNorm,
     tags: ['withanki', 'withanki::speak-v2', 'withanki::zh2en', groupTag],
     fields: {
       ChunkKey: sourceKey,
@@ -261,11 +245,11 @@ export function compileSpeakChunkZhNotes(
       ContextTrans: chinesePrompt,
       SpeakPrompt: chinesePrompt,
       SpeakCueHint: buildSpeakCueHint(
-        englishPlain,
+        englishNorm,
         matched.map((h) => h.t),
       ),
       SpokenMarked: englishMarked,
-      SpokenPlain: englishPlain,
+      SpokenPlain: englishNorm,
       AudioContext: '',
       AudioSpoken: '',
       AltAndNuance: nuanceParts.join(''),
@@ -275,15 +259,16 @@ export function compileSpeakChunkZhNotes(
 
   const phraseNotes: CompiledNote[] = [];
   const phraseEntries: CompiledPhraseEntry[] = [];
+  const usedPhraseKeys = new Set<string>();
   for (const h of matched) {
     const display = sanitizePlainField(h.t);
-    const key = makeTargetKey(display, englishPlain);
+    const key = disambiguateKey(makeTargetKey(display, englishNorm), usedPhraseKeys);
     const note: CompiledNote = {
       id: key,
       modelName: NOTE_TYPES.SPEAK_CHUNK,
       label: display,
-      sentencePlainForTts: englishPlain,
-      contextSentenceForTts: englishPlain,
+      sentencePlainForTts: englishNorm,
+      contextSentenceForTts: englishNorm,
       tags: ['withanki', 'withanki::speak-v2', 'withanki::zh2en-phrase', groupTag],
       fields: {
         ChunkKey: key,
@@ -296,8 +281,9 @@ export function compileSpeakChunkZhNotes(
         ContextTrans: chinesePrompt,
         SpeakPrompt: '',
         SpeakCueHint: '',
-        SpokenMarked: h.hlHtml,
-        SpokenPlain: englishPlain,
+        // Card 1 only for phrase cards; keep SpokenMarked empty so Card 1 Back doesn't echo ContextMarked twice.
+        SpokenMarked: '',
+        SpokenPlain: englishNorm,
         AudioContext: '',
         AudioSpoken: '',
         AltAndNuance: payload.nu.trim()

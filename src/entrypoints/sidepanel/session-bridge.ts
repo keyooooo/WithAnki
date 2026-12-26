@@ -6,6 +6,7 @@ import {
   sanitizePlainField,
 } from '../../core/compiler';
 import type { DiagnosticsStore } from '../../core/diagnostics';
+import { normalizeTypography } from '../../core/sentence';
 import { loadSettings, saveSettings } from '../../core/settings-store';
 import { compileSpeakChunkEnNotes, compileSpeakChunkZhNotes } from '../../core/speak-compiler';
 import {
@@ -26,6 +27,11 @@ import {
   type ZhToEnLlmPayload,
 } from '../../shared/contracts';
 
+export interface SpeakOptions {
+  cards: Record<number, boolean>;
+  zhCtx: boolean;
+}
+
 export interface SessionSnapshot {
   mode: StudyMode;
   sentence: string;
@@ -35,8 +41,8 @@ export interface SessionSnapshot {
   truncated: boolean;
   enPayload: EnStudyLlmPayload | null;
   zhPayload: ZhToEnLlmPayload | null;
+  speakOpts?: SpeakOptions;
   usage: TokenUsage | null;
-  repaired: boolean;
   warnings: AppError[];
 }
 
@@ -54,31 +60,52 @@ export const defaultSaveSettings = (s: WithAnkiSettings): Promise<void> => saveS
 
 export function defaultSendMessage<T>(msg: RuntimeMessage): Promise<Result<T>> {
   return new Promise((resolve) => {
-    chrome.runtime.sendMessage(msg, (res?: Result<T>) => {
-      if (chrome.runtime.lastError) {
-        resolve({
-          ok: false,
-          error: {
-            code: 'ANKI_UNKNOWN_ERROR',
-            message: chrome.runtime.lastError.message ?? '扩展通信失败',
-            retryable: true,
+    try {
+      chrome.runtime.sendMessage(msg, (res?: Result<T>) => {
+        if (chrome.runtime.lastError) {
+          resolve({
+            ok: false,
+            error: {
+              code: 'ANKI_UNKNOWN_ERROR',
+              message: chrome.runtime.lastError.message ?? '扩展通信失败',
+              retryable: true,
+            },
+          });
+          return;
+        }
+        resolve(
+          res ?? {
+            ok: false,
+            error: { code: 'ANKI_UNKNOWN_ERROR', message: '后台未返回响应', retryable: true },
           },
-        });
-        return;
-      }
-      resolve(
-        res ?? {
-          ok: false,
-          error: { code: 'ANKI_UNKNOWN_ERROR', message: '后台未返回响应', retryable: true },
+        );
+      });
+    } catch (err) {
+      resolve({
+        ok: false,
+        error: {
+          code: 'ANKI_UNKNOWN_ERROR',
+          message: err instanceof Error ? err.message : '扩展上下文已失效，请刷新重试。',
+          retryable: true,
         },
-      );
-    });
+      });
+    }
   });
 }
 
 export function persistSessionSnapshot(snap: SessionSnapshot): void {
   if (typeof chrome !== 'undefined' && chrome.storage?.session) {
-    void chrome.storage.session.set({ [STORAGE_KEYS.SESSION_SNAPSHOT]: snap });
+    void chrome.storage.session.set({ [STORAGE_KEYS.SESSION_SNAPSHOT]: snap }).catch(() => {});
+  }
+}
+
+export async function readSessionSnapshot(): Promise<SessionSnapshot | undefined> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.session) return undefined;
+  try {
+    const sess = await chrome.storage.session.get(STORAGE_KEYS.SESSION_SNAPSHOT);
+    return sess[STORAGE_KEYS.SESSION_SNAPSHOT] as SessionSnapshot | undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -97,13 +124,11 @@ export function shouldConsumePendingSelection(
   if (pending.targetSurface && pending.targetSurface !== surface) {
     return false;
   }
-  if (
-    surface === 'floating' &&
-    hostTabId !== null &&
-    pending.tabId !== undefined &&
-    pending.tabId !== hostTabId
-  ) {
-    return false;
+  if (surface === 'floating' && pending.tabId !== undefined) {
+    // Fail closed if hostTabId could not be verified so floating windows never steal another tab's selection.
+    if (hostTabId === null || pending.tabId !== hostTabId) {
+      return false;
+    }
   }
   return true;
 }
@@ -220,7 +245,7 @@ export function runEnPostEnrichment(opts: {
   onDupStatuses: (statuses: Record<string, AnkiDupStatus>) => void;
   onIpaMap: (ipa: Record<string, string>) => void;
 }): void {
-  const cleanSentence = sanitizePlainField(opts.sentence);
+  const cleanSentence = normalizeTypography(opts.sentence);
   const lemmas = opts.vocabEntries.map((v) => v.note.label);
   void opts
     .sendMsg<Record<string, AnkiDupStatus>>({
@@ -228,7 +253,9 @@ export function runEnPostEnrichment(opts: {
       payload: { sentence: cleanSentence, lemmas },
     })
     .then((dupRes) => {
-      if (!opts.signal.aborted && dupRes.ok) opts.onDupStatuses(dupRes.data);
+      if (!opts.signal.aborted && dupRes.ok && dupRes.data && typeof dupRes.data === 'object') {
+        opts.onDupStatuses(dupRes.data);
+      }
     });
 
   if (opts.enableDictIpa) {
@@ -238,7 +265,9 @@ export function runEnPostEnrichment(opts: {
         payload: { words: lemmas },
       })
       .then((ipaRes) => {
-        if (!opts.signal.aborted && ipaRes.ok) opts.onIpaMap(ipaRes.data);
+        if (!opts.signal.aborted && ipaRes.ok && ipaRes.data && typeof ipaRes.data === 'object') {
+          opts.onIpaMap(ipaRes.data);
+        }
       });
   }
 }
@@ -290,28 +319,55 @@ export function recordAnalyzeDiagnostic(
   );
 }
 
-export async function clearPendingSelection(): Promise<void> {
-  if (typeof chrome !== 'undefined' && chrome.storage?.session) {
+export async function clearPendingSelection(expectedRequestId?: number): Promise<void> {
+  if (typeof chrome === 'undefined' || !chrome.storage?.session) return;
+  try {
+    if (expectedRequestId !== undefined) {
+      const current = await chrome.storage.session.get(STORAGE_KEYS.PENDING_SELECTION);
+      const stored = current[STORAGE_KEYS.PENDING_SELECTION] as PendingSelection | undefined;
+      if (!stored || stored.requestId !== expectedRequestId) return;
+    }
     await chrome.storage.session.remove(STORAGE_KEYS.PENDING_SELECTION);
+  } catch {
+    // ignore storage errors on best-effort cleanup
   }
 }
 
 export function subscribeSessionStorage(handlers: {
   onPending: (pending: PendingSelection) => void;
   onQueue: (items: QueueItem[]) => void;
+  onSettingsChanged: () => void;
+  onDockHandoff: () => void;
 }): () => void {
   if (typeof chrome === 'undefined' || !chrome.storage?.onChanged) return () => {};
   const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
-    const pendingChange = changes[STORAGE_KEYS.PENDING_SELECTION];
-    if (areaName === 'session' && pendingChange?.newValue) {
-      handlers.onPending(pendingChange.newValue as PendingSelection);
+    if (areaName === 'session') {
+      const pendingChange = changes[STORAGE_KEYS.PENDING_SELECTION];
+      if (pendingChange?.newValue) {
+        handlers.onPending(pendingChange.newValue as PendingSelection);
+      }
+      if (changes[STORAGE_KEYS.SESSION_KEYS]) {
+        handlers.onSettingsChanged();
+      }
+      if (changes[STORAGE_KEYS.DOCK_HANDOFF]?.newValue) {
+        handlers.onDockHandoff();
+      }
     }
-    const queueChange = changes[STORAGE_KEYS.OFFLINE_QUEUE];
-    if (areaName === 'local' && queueChange) {
-      const next = queueChange.newValue;
-      handlers.onQueue(Array.isArray(next) ? (next as QueueItem[]) : []);
+    if (areaName === 'local') {
+      const queueChange = changes[STORAGE_KEYS.OFFLINE_QUEUE];
+      if (queueChange) {
+        const next = queueChange.newValue;
+        handlers.onQueue(Array.isArray(next) ? (next as QueueItem[]) : []);
+      }
+      if (changes[STORAGE_KEYS.SETTINGS]) {
+        handlers.onSettingsChanged();
+      }
     }
   };
   chrome.storage.onChanged.addListener(listener);
-  return () => chrome.storage.onChanged.removeListener(listener);
+  return () => {
+    if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+      chrome.storage.onChanged.removeListener(listener);
+    }
+  };
 }

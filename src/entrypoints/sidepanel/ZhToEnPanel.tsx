@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'preact/hooks';
 import type { CompiledPhraseEntry } from '../../core/compiler';
-import type {
-  CardTemplateMode,
-  CompiledNote,
-  FollowupTurn,
-  ZhToEnLlmPayload,
+import {
+  type AppError,
+  type CardTemplateMode,
+  type CompiledNote,
+  type FollowupTurn,
+  REGISTER_LABELS,
+  type ZhToEnLlmPayload,
 } from '../../shared/contracts';
 import { FollowupBox } from './FollowupBox';
 import { phraseCheckKey, ZH_PRIMARY_CHECK_KEY } from './session-bridge';
@@ -19,18 +21,13 @@ interface ZhToEnPanelProps {
   zhContextCard: boolean;
   followups: FollowupTurn[];
   followupBusy: boolean;
+  followupError?: AppError | null;
   onToggleNote: (checkKey: string) => void;
   onToggleZhContextCard: () => void;
   onUpdateEnglish: (nextEn: string) => void;
   onSwapWithAlt: () => void;
-  onAskFollowup: (question: string) => void;
+  onAskFollowup: (question: string) => Promise<boolean>;
 }
-
-const REG_LABELS: Record<ZhToEnLlmPayload['reg'], string> = {
-  casual: '口语 casual',
-  neutral: '中性 neutral',
-  formal: '正式 formal',
-};
 
 export function ZhToEnPanel(props: ZhToEnPanelProps) {
   const [quoteExpanded, setQuoteExpanded] = useState(false);
@@ -52,7 +49,7 @@ export function ZhToEnPanel(props: ZhToEnPanelProps) {
             <span class="muted">原中文</span>
             <div class="row">
               {props.payload.sc && <span class="pill">{props.payload.sc}</span>}
-              <span class="pill">{REG_LABELS[props.payload.reg] ?? props.payload.reg}</span>
+              <span class="pill">{REGISTER_LABELS[props.payload.reg] ?? props.payload.reg}</span>
               {isLongQuote && (
                 <button type="button" class="link-btn" onClick={() => setQuoteExpanded((v) => !v)}>
                   {quoteExpanded ? '收起' : '展开'}
@@ -167,6 +164,7 @@ export function ZhToEnPanel(props: ZhToEnPanelProps) {
         placeholder="继续追问，如：发邮件给客户用哪句更合适？（最多 3 轮）"
         followups={props.followups}
         busy={props.followupBusy}
+        error={props.followupError}
         onAsk={props.onAskFollowup}
       />
     </>

@@ -73,10 +73,13 @@ describe('prompt token budget & zero-JS template invariants', () => {
       const validFields = new Set<string>(spec.fields);
       expect(spec.css).toContain('.nightMode');
       expect(spec.css).toContain('.night_mode');
+      expect(spec.css).toContain('.nightMode .card');
+      expect(spec.css).toContain('.night_mode .card');
       expect(spec.css).toContain('min-height: 44px');
       for (const tpl of spec.cardTemplates) {
         expect(tpl.Front.toLowerCase()).not.toContain('<script');
         expect(tpl.Back.toLowerCase()).not.toContain('<script');
+        expect(tpl.Back).toContain('<hr id="answer"');
         expect(tpl.Back).toContain('{{tts en_US');
         if (spec.modelName !== NOTE_TYPES.SPEAK_CHUNK) {
           expect(tpl.Back).toContain('{{#AudioSentence}}{{AudioSentence}}{{/AudioSentence}}');
@@ -110,6 +113,8 @@ describe('prompt token budget & zero-JS template invariants', () => {
 
     const speakSpec = ANKI_TEMPLATES[NOTE_TYPES.SPEAK_CHUNK];
     expect(speakSpec.isCloze).toBe(false);
+    // Card 1 Back only replays AudioContext when SpokenMarked is absent (avoiding double-audio on flip)
+    expect(speakSpec.cardTemplates[0]!.Back).toContain('{{^SpokenMarked}}');
     expect(speakSpec.cardTemplates).toHaveLength(2);
     const [card1, card2] = speakSpec.cardTemplates;
     expect(card1!.Name).toBe('ContextShadow');

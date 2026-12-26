@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { StudyMode } from '../../shared/contracts';
+import { buildOllamaOriginsCommand, type StudyMode } from '../../shared/contracts';
 import { CardPreview } from './CardPreview';
 import { QueueDrawer } from './QueueDrawer';
 import { SettingsDrawer } from './SettingsDrawer';
@@ -62,21 +62,31 @@ export function App({ deps, floating }: AppProps) {
     session.settings.azureTtsRegion.trim() && session.settings.azureTtsKey.trim(),
   );
   const busyAnalyzing = session.status === 'analyzing' || session.status === 'repairing';
-  const extId =
-    typeof chrome !== 'undefined' && chrome.runtime?.id ? chrome.runtime.id : '<YOUR_EXT_ID>';
-  const ollamaCmd = `OLLAMA_ORIGINS="chrome-extension://${extId}" ollama serve`;
+  const extId = typeof chrome !== 'undefined' && chrome.runtime?.id ? chrome.runtime.id : undefined;
+  const ollamaCmd = buildOllamaOriginsCommand(extId);
 
   useEffect(() => {
-    if (!isFloating) return;
+    if (!copiedOllama) return;
+    const t = window.setTimeout(() => setCopiedOllama(false), 1500);
+    return () => window.clearTimeout(t);
+  }, [copiedOllama]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      window.parent?.postMessage({ source: 'withanki-float', type: 'CLOSE' }, '*');
+      if (view !== 'main') {
+        setView('main');
+        return;
+      }
+      if (isFloating) {
+        window.parent?.postMessage({ source: 'withanki-float', type: 'CLOSE' }, '*');
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFloating]);
+  }, [isFloating, view]);
 
   useEffect(() => {
     if (session.sentence) {
@@ -92,6 +102,7 @@ export function App({ deps, floating }: AppProps) {
 
   const handleModeSwitch = (nextMode: StudyMode) => {
     setView('main');
+    if (nextMode === session.mode) return;
     session.setMode(nextMode);
     const targetHasResult =
       (nextMode === 'en_study' && Boolean(session.enPayload)) ||
@@ -119,7 +130,17 @@ export function App({ deps, floating }: AppProps) {
       <header class="topbar">
         <div class="brand">
           {!isFloating && <span>WithAnki</span>}
-          <div class="mode-tabs" role="tablist" aria-label="学习模式">
+          <div
+            class="mode-tabs"
+            role="tablist"
+            aria-label="学习模式"
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                e.preventDefault();
+                handleModeSwitch(session.mode === 'en_study' ? 'zh_to_en' : 'en_study');
+              }
+            }}
+          >
             <button
               type="button"
               role="tab"
@@ -144,6 +165,7 @@ export function App({ deps, floating }: AppProps) {
           {hasResult && view === 'main' && (
             <button
               type="button"
+              aria-expanded={showManualBox}
               class={`icon-btn ${showManualBox ? 'active' : ''}`}
               onClick={() => {
                 if (!showManualBox && !manualText.trim() && session.sentence) {
@@ -157,6 +179,7 @@ export function App({ deps, floating }: AppProps) {
           )}
           <button
             type="button"
+            aria-expanded={view === 'queue'}
             class={`icon-btn ${view === 'queue' ? 'active' : ''}`}
             onClick={() => setView(view === 'queue' ? 'main' : 'queue')}
           >
@@ -167,6 +190,7 @@ export function App({ deps, floating }: AppProps) {
           </button>
           <button
             type="button"
+            aria-expanded={view === 'settings'}
             class={`icon-btn ${view === 'settings' ? 'active' : ''}`}
             onClick={() => setView(view === 'settings' ? 'main' : 'settings')}
           >
@@ -245,7 +269,7 @@ export function App({ deps, floating }: AppProps) {
               </form>
             )}
 
-            {session.truncated && (
+            {session.truncated && (hasResult || busyAnalyzing) && (
               <div class="banner warn">
                 选中文本超过 600 字符，已自动以选区为中心对称截断以节省 Token。
               </div>
@@ -306,32 +330,45 @@ export function App({ deps, floating }: AppProps) {
                       打开设置
                     </button>
                   )}
-                  {session.error.retryable && session.sentence && (
-                    <button type="button" class="btn sm" onClick={session.retryAnalysis}>
-                      重试
-                    </button>
-                  )}
+                  {session.error.retryable &&
+                    (session.errorOrigin === 'import'
+                      ? session.selectedNotes.length > 0
+                      : Boolean(session.sentence)) && (
+                      <button
+                        type="button"
+                        class="btn sm"
+                        onClick={() => {
+                          if (session.errorOrigin === 'import') {
+                            void session.submitImport();
+                          } else {
+                            session.retryAnalysis();
+                          }
+                        }}
+                      >
+                        {session.errorOrigin === 'import' ? '重试导入' : '重试'}
+                      </button>
+                    )}
                 </div>
               </div>
             )}
 
-            {session.warnings.length > 0 && (
+            {hasResult && session.warnings.length > 0 && (
               <div class="banner warn">部分片段定位已降级，可展开下方「卡片预览」核对。</div>
             )}
 
             {session.mode === 'en_study' && session.enPayload && (
               <StudyPanel
-                key={session.sentence}
+                key={`${session.analysisGen}:${session.sentence}`}
                 sentence={session.sentence}
                 cardMode={session.settings.cardMode}
                 payload={session.enPayload}
                 vocabEntries={session.compiledBundle.vocabEntries}
                 clozeNote={session.compiledBundle.clozeNote}
                 checkedIds={session.checkedIds}
-                speakCards={session.speakOpts.cards}
                 dupStatuses={session.dupStatuses}
                 followups={session.followups}
                 followupBusy={session.followupBusy}
+                followupError={session.followupError}
                 onToggleNote={session.toggleNote}
                 onSetNotesChecked={session.setNotesChecked}
                 onToggleSpeakCard={session.toggleSpeakCard}
@@ -342,7 +379,7 @@ export function App({ deps, floating }: AppProps) {
 
             {session.mode === 'zh_to_en' && session.zhPayload && (
               <ZhToEnPanel
-                key={session.sentence}
+                key={`${session.analysisGen}:${session.sentence}`}
                 chineseSentence={session.sentence}
                 cardMode={session.settings.cardMode}
                 payload={session.zhPayload}
@@ -352,6 +389,7 @@ export function App({ deps, floating }: AppProps) {
                 zhContextCard={session.speakOpts.zhCtx}
                 followups={session.followups}
                 followupBusy={session.followupBusy}
+                followupError={session.followupError}
                 onToggleNote={session.toggleNote}
                 onToggleZhContextCard={session.toggleZhContextCard}
                 onUpdateEnglish={session.updateZhEnglish}
@@ -362,7 +400,7 @@ export function App({ deps, floating }: AppProps) {
 
             {session.selectedNotes.length > 0 && (
               <CardPreview
-                key={session.sentence}
+                key={`${session.analysisGen}:${session.sentence}`}
                 notes={session.selectedNotes}
                 hasAzureTts={hasAzureTts}
                 defaultOpen={false}

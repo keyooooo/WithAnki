@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { DiagnosticsStore } from '../../core/diagnostics';
 import { extractOriginPattern } from '../../core/settings-store';
 import {
+  buildOllamaOriginsCommand,
   type CardTemplateMode,
   type DisplayMode,
   getPresetById,
@@ -51,19 +52,32 @@ export function SettingsDrawer({
   const [draft, setDraft] = useState<WithAnkiSettings>(settings);
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err' | 'info'; text: string } | null>(null);
   const [testingAnki, setTestingAnki] = useState(false);
+  const prevSettingsRef = useRef<WithAnkiSettings>(settings);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    setDraft(settings);
-  }, [settings]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const isDirty = useMemo(
     () => JSON.stringify(draft) !== JSON.stringify(settings),
     [draft, settings],
   );
 
-  const extId =
-    typeof chrome !== 'undefined' && chrome.runtime?.id ? chrome.runtime.id : '<YOUR_EXT_ID>';
-  const ollamaCmd = `OLLAMA_ORIGINS="chrome-extension://${extId}" ollama serve`;
+  // Sync draft when settings change externally (e.g. saved in another surface), unless user has unsaved edits.
+  useEffect(() => {
+    const wasClean = JSON.stringify(draft) === JSON.stringify(prevSettingsRef.current);
+    prevSettingsRef.current = settings;
+    if (wasClean) {
+      setDraft(settings);
+    }
+  }, [settings]);
+
+  const extId = typeof chrome !== 'undefined' && chrome.runtime?.id ? chrome.runtime.id : undefined;
+  const ollamaCmd = buildOllamaOriginsCommand(extId);
 
   const applyPreset = (id: LlmProviderPresetId) => {
     const preset = getPresetById(id);
@@ -90,7 +104,7 @@ export function SettingsDrawer({
       }
     }
 
-    const region = draft.azureTtsRegion.trim();
+    const region = draft.azureTtsRegion.trim().toLowerCase();
     if (region && AZURE_REGION_RE.test(region)) {
       origins.add(`https://${region}.tts.speech.microsoft.com/*`);
     }
@@ -100,28 +114,42 @@ export function SettingsDrawer({
 
     let permPromise: Promise<boolean> = Promise.resolve(true);
     if (origins.size > 0 && typeof chrome !== 'undefined' && chrome.permissions?.request) {
-      permPromise = chrome.permissions.request({ origins: [...origins] }).catch(() => false);
+      try {
+        permPromise = chrome.permissions.request({ origins: [...origins] }).catch(() => false);
+      } catch {
+        permPromise = Promise.resolve(false);
+      }
     }
 
     void (async () => {
-      const granted = await permPromise;
-      await onSave(draft);
-      if (skippedNonStandardOrigin) {
-        setMsg({
-          kind: 'info',
-          text: '设置已保存；非 HTTPS 且非本机回环的 HTTP 地址不在扩展声明的权限范围内。',
-        });
-      } else {
-        setMsg(
-          granted
-            ? { kind: 'ok', text: '设置已保存，域名访问权限已就绪。' }
-            : {
-                kind: 'info',
-                text: isFloating
-                  ? '设置已保存，但部分域名权限未授予；可点顶部 ◫ 切到右侧边栏再点保存以弹出权限确认。'
-                  : '设置已保存，但部分域名权限未授予（发起请求时可能受限）。',
-              },
-        );
+      try {
+        const granted = await permPromise;
+        await onSave(draft);
+        if (!mountedRef.current) return;
+        if (skippedNonStandardOrigin) {
+          setMsg({
+            kind: 'info',
+            text: '设置已保存；非 HTTPS 且非本机回环的 HTTP 地址不在扩展声明的权限范围内。',
+          });
+        } else {
+          setMsg(
+            granted
+              ? { kind: 'ok', text: '设置已保存，域名访问权限已就绪。' }
+              : {
+                  kind: 'info',
+                  text: isFloating
+                    ? '设置已保存，但部分域名权限未授予；可点顶部「切换到右侧边栏」按钮再点保存以弹出权限确认。'
+                    : '设置已保存，但部分域名权限未授予（发起请求时可能受限）。',
+                },
+          );
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          setMsg({
+            kind: 'err',
+            text: `保存设置失败：${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
       }
     })();
   };
@@ -135,26 +163,41 @@ export function SettingsDrawer({
       typeof chrome !== 'undefined' &&
       chrome.permissions?.request
     ) {
-      permPromise = chrome.permissions.request({ origins: [ankiOrigin] }).catch(() => false);
+      try {
+        permPromise = chrome.permissions.request({ origins: [ankiOrigin] }).catch(() => false);
+      } catch {
+        permPromise = Promise.resolve(false);
+      }
     }
 
     setTestingAnki(true);
     setMsg(null);
     void (async () => {
-      await permPromise;
-      const res = await sendMsg<{ granted: boolean; models: string[] }>({
-        type: 'ANKI_TEST_AND_AUTHORIZE',
-        payload: { ankiUrl: draft.ankiUrl, ankiApiKey: draft.ankiApiKey },
-      });
-      setTestingAnki(false);
-      if (res.ok) {
-        setMsg({
-          kind: 'ok',
-          text: `AnkiConnect 已连通，${res.data.models.length} 套模板就绪（${res.data.models.join(' / ')}）。`,
+      try {
+        await permPromise;
+        const res = await sendMsg<{ granted: boolean; models: string[] }>({
+          type: 'ANKI_TEST_AND_AUTHORIZE',
+          payload: { ankiUrl: draft.ankiUrl, ankiApiKey: draft.ankiApiKey },
         });
-      } else {
-        const detail = res.error.detail ? ` (${res.error.detail.slice(0, 120)})` : '';
-        setMsg({ kind: 'err', text: `[${res.error.code}] ${res.error.message}${detail}` });
+        if (!mountedRef.current) return;
+        if (res.ok) {
+          setMsg({
+            kind: 'ok',
+            text: `AnkiConnect 已连通，${res.data.models.length} 套模板就绪（${res.data.models.join(' / ')}）。`,
+          });
+        } else {
+          const detail = res.error.detail ? ` (${res.error.detail.slice(0, 120)})` : '';
+          setMsg({ kind: 'err', text: `[${res.error.code}] ${res.error.message}${detail}` });
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          setMsg({
+            kind: 'err',
+            text: `检测 AnkiConnect 失败：${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
+      } finally {
+        if (mountedRef.current) setTestingAnki(false);
       }
     })();
   };
@@ -162,9 +205,9 @@ export function SettingsDrawer({
   const handleCopyText = async (text: string, okText: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      setMsg({ kind: 'ok', text: okText });
+      if (mountedRef.current) setMsg({ kind: 'ok', text: okText });
     } catch {
-      setMsg({ kind: 'info', text: '剪贴板不可用，请手动复制。' });
+      if (mountedRef.current) setMsg({ kind: 'info', text: '剪贴板不可用，请手动复制。' });
     }
   };
 

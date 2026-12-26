@@ -34,7 +34,7 @@ describe('CardPreview Cloze rendering & content.ts DOM range sentence extraction
     expect(frontHtml).not.toContain('{{c1::');
 
     const backHtml = renderClozePreviewHtml(compiled.data, 'back');
-    expect(backHtml).toContain('didn&#39;t start at 10:30');
+    expect(backHtml).toContain('didn&#39;t start at 10&#58;30');
 
     render(
       <CardPreview

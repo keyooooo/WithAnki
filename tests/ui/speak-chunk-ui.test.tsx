@@ -150,6 +150,11 @@ describe('WithAnki_SpeakChunk_v2 UI integration', () => {
     expect(container.textContent).toContain("Don't take your health for granted.");
     expect(container.textContent).toContain('✓ 含开口卡');
     expect(container.textContent).toContain(NOTE_TYPES.SPEAK_CHUNK);
+    // Expand CardPreview disclosure before inspecting inner preview controls
+    const previewDetails = container.querySelector('details.disclosure') as HTMLDetailsElement;
+    expect(previewDetails).not.toBeNull();
+    previewDetails.open = true;
+    await flushUi();
     // Card 2 Back (default preview) displays MeaningSimple and exposes Card 1/Card 2 switcher with aria-pressed
     expect(container.textContent).toContain('把……当成理所当然');
     const c1Btn = Array.from(container.querySelectorAll('button')).find((b) =>

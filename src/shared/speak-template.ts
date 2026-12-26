@@ -15,7 +15,7 @@ const SPEAK_CHUNK_CSS = `
   --hl-bg: #fef08a;
   --hl-fg: #18181b;
 }
-.nightMode, .night_mode, .card.nightMode, .card.night_mode {
+.nightMode, .night_mode, .nightMode .card, .night_mode .card, .card.nightMode, .card.night_mode {
   --bg: #16161a;
   --surface: #1f2027;
   --fg: #ececef;
@@ -166,6 +166,7 @@ export const SPEAK_CHUNK_TEMPLATE: AnkiTemplateSpec = {
         '<div class="wa-wrap wa-c1">',
         '  <div class="wa-top"><span class="wa-pill wa-pill-listen">听句认词 · 跟读</span>{{#SceneTag}}<span class="wa-pill">{{SceneTag}}</span>{{/SceneTag}}</div>',
         '  <div class="wa-sent wa-sent-dim">{{ContextMarked}}</div>',
+        `  {{^SpokenMarked}}${AUDIO_CONTEXT_BLOCK}{{/SpokenMarked}}`,
         '  {{#ContextTrans}}<div class="wa-trans">{{ContextTrans}}</div>{{/ContextTrans}}',
         '  <hr id="answer" class="wa-hr">',
         '  <div class="wa-chunk-head"><div class="wa-chunk">{{ChunkDisplay}}</div>{{#SoundTip}}<div class="wa-sound">{{SoundTip}}</div>{{/SoundTip}}</div>',

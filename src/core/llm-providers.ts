@@ -1,7 +1,14 @@
-import type { AppError, Result, TokenUsage, WithAnkiSettings } from '../shared/contracts';
+import {
+  type AppError,
+  LIMITS,
+  type Result,
+  type TokenUsage,
+  type WithAnkiSettings,
+} from '../shared/contracts';
+import { type FetchLike, fetchWithTimeout } from './http-timeout';
 import { isRecord } from './llm-validation';
 
-export type FetchLike = typeof fetch;
+export type { FetchLike };
 
 export interface RawLlmResponse {
   text: string;
@@ -11,7 +18,21 @@ export interface RawLlmResponse {
 }
 
 export function isLocalUrl(url: string): boolean {
-  return /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(url.trim());
+  return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(url.trim());
+}
+
+function supportsGeminiThinkingZero(model: string): boolean {
+  const lower = model.trim().toLowerCase();
+  // Only Gemini 2.5 Flash models accept thinkingBudget: 0; 1.5/2.0 reject thinkingConfig and Gemini 3+ moved to thinkingLevel.
+  return /^gemini-2\.5-flash/i.test(lower);
+}
+
+function isOpenAiReasoningModel(model: string): boolean {
+  const normalized = model
+    .trim()
+    .toLowerCase()
+    .replace(/^openai\//, '');
+  return /^(?:o1|o3|o4)(?:$|[-_])|^gpt-5(?:$|[-_.])/i.test(normalized);
 }
 
 function classifyHttpError(status: number, baseUrl: string, bodyText: string): AppError {
@@ -110,13 +131,16 @@ export async function callProviderRaw(opts: {
       messages: messages.map((m) => ({ role: m.role, content: m.content })),
     };
   } else if (settings.protocol === 'gemini') {
-    url = `${baseUrl}/models/${encodeURIComponent(settings.model.trim())}:generateContent`;
+    const modelId = settings.model.trim();
+    url = `${baseUrl}/models/${encodeURIComponent(modelId)}:generateContent`;
     headers['x-goog-api-key'] = apiKey;
     const generationConfig: Record<string, unknown> = {
       maxOutputTokens: maxTokens,
       temperature: 0.2,
-      thinkingConfig: { thinkingBudget: 0 },
     };
+    if (supportsGeminiThinkingZero(modelId)) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
     if (schema) {
       generationConfig.responseMimeType = 'application/json';
       generationConfig.responseJsonSchema = schema;
@@ -130,13 +154,16 @@ export async function callProviderRaw(opts: {
       generationConfig,
     };
   } else {
+    const modelId = settings.model.trim();
+    const reasoningModel = isOpenAiReasoningModel(modelId);
     url = `${baseUrl}/chat/completions`;
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
     if (settings.presetId === 'openrouter') headers['X-Title'] = 'WithAnki';
     body = {
-      model: settings.model.trim(),
-      temperature: 0.2,
-      max_tokens: maxTokens,
+      model: modelId,
+      ...(reasoningModel
+        ? { max_completion_tokens: maxTokens }
+        : { temperature: 0.2, max_tokens: maxTokens }),
       messages: [
         { role: 'system', content: systemPrompt },
         ...messages.map((m) => ({ role: m.role, content: m.content })),
@@ -153,41 +180,64 @@ export async function callProviderRaw(opts: {
     }
   }
 
-  let res: Response;
-  try {
-    res = await fetchImpl(url, { method: 'POST', headers, body: JSON.stringify(body), signal });
-  } catch (err) {
+  const fetched = await fetchWithTimeout(
+    fetchImpl,
+    url,
+    { method: 'POST', headers, body: JSON.stringify(body), signal },
+    LIMITS.LLM_TIMEOUT_MS,
+  );
+  if (!fetched.ok) {
     return {
       ok: false,
       error: {
         code: 'LLM_NETWORK_ERROR',
-        message: '连接大模型接口失败，请检查网络或域名权限。',
-        retryable: true,
-        detail: err instanceof Error ? err.message : String(err),
+        message: fetched.timedOut
+          ? '大模型响应超时，请稍后重试或切换更快的模型。'
+          : '连接大模型接口失败，请检查网络或域名权限。',
+        retryable: !fetched.abortedByCaller,
+        detail: fetched.error instanceof Error ? fetched.error.message : String(fetched.error),
       },
     };
   }
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    return { ok: false, error: classifyHttpError(res.status, baseUrl, errText) };
-  }
-
-  let json: Record<string, unknown>;
+  const { response: res, cleanup, isTimedOut, isAbortedByCaller } = fetched;
   try {
-    json = (await res.json()) as Record<string, unknown>;
-  } catch {
-    return {
-      ok: false,
-      error: {
-        code: 'LLM_SCHEMA_INVALID',
-        message: '大模型返回了非 JSON 响应体。',
-        retryable: true,
-      },
-    };
-  }
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return { ok: false, error: classifyHttpError(res.status, baseUrl, errText) };
+    }
 
-  return { ok: true, data: parseProviderResponse(settings.protocol, json) };
+    let json: Record<string, unknown>;
+    try {
+      json = (await res.json()) as Record<string, unknown>;
+    } catch (err) {
+      if (isTimedOut() || isAbortedByCaller()) {
+        return {
+          ok: false,
+          error: {
+            code: 'LLM_NETWORK_ERROR',
+            message: isTimedOut()
+              ? '读取大模型响应超时（超过 45 秒），请稍后重试或换用更快的模型。'
+              : '请求已取消。',
+            retryable: !isAbortedByCaller(),
+            detail: err instanceof Error ? err.message : String(err),
+          },
+        };
+      }
+      return {
+        ok: false,
+        error: {
+          code: 'LLM_SCHEMA_INVALID',
+          message: '大模型返回了非 JSON 响应体。',
+          retryable: true,
+        },
+      };
+    }
+
+    return { ok: true, data: parseProviderResponse(settings.protocol, json) };
+  } finally {
+    cleanup();
+  }
 }
 
 function parseProviderResponse(
@@ -216,18 +266,27 @@ function parseProviderResponse(
       isRecord(first) && isRecord(first.content) && Array.isArray(first.content.parts)
         ? first.content.parts
         : [];
-    const textPart = parts.find((p) => isRecord(p) && typeof p.text === 'string') as
-      | { text: string }
-      | undefined;
+    const answerParts: string[] = [];
+    let sawThoughtPart = false;
+    for (const part of parts) {
+      if (!isRecord(part) || typeof part.text !== 'string') continue;
+      if (part.thought === true) {
+        sawThoughtPart = true;
+        continue;
+      }
+      answerParts.push(part.text);
+    }
+    const text = answerParts.join('');
     const u = isRecord(json.usageMetadata) ? json.usageMetadata : {};
     const promptTokens = typeof u.promptTokenCount === 'number' ? u.promptTokenCount : 0;
     const completionTokens =
       typeof u.candidatesTokenCount === 'number' ? u.candidatesTokenCount : 0;
     return {
-      text: textPart?.text ?? '',
+      text,
       usage: { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens },
       finishReason:
         isRecord(first) && typeof first.finishReason === 'string' ? first.finishReason : undefined,
+      hasReasoningOnly: !text.trim() && sawThoughtPart,
     };
   }
 

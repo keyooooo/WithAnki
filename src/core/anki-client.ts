@@ -2,12 +2,16 @@ import {
   type AnkiDupStatus,
   type AppError,
   type CompiledNote,
+  LIMITS,
   makeTargetKey,
   NOTE_TYPES,
   type NoteTypeName,
   type Result,
 } from '../shared/contracts';
 import { ANKI_TEMPLATES } from '../shared/templates';
+import { fetchWithTimeout } from './http-timeout';
+import { normalizeTypography } from './sentence';
+import { escapeHtml } from './text-match';
 
 export interface AnkiTransport {
   invoke<T>(action: string, params?: Record<string, unknown>): Promise<Result<T>>;
@@ -20,12 +24,20 @@ function classifyAnkiError(message: string): AppError {
   if (lower.includes('duplicate')) {
     return { code: 'ANKI_DUPLICATE', message, retryable: false };
   }
-  if (lower.includes('permission') || lower.includes('origin') || lower.includes('api key')) {
+  if (
+    lower.includes('permission') ||
+    lower.includes('valid api key') ||
+    lower.includes('api key') ||
+    lower.includes('origin is not') ||
+    lower.includes('cors')
+  ) {
     return { code: 'ANKI_PERMISSION_DENIED', message, retryable: false };
   }
   if (
     lower.includes('currently being edited') ||
-    lower.includes('editor') ||
+    lower.includes('being edited') ||
+    lower.includes('collection is not available') ||
+    lower.includes('database is locked') ||
     lower.includes('busy')
   ) {
     return { code: 'ANKI_EDITOR_LOCKED', message, retryable: true };
@@ -38,73 +50,116 @@ export class LegacyV6AnkiTransport implements AnkiTransport {
     private readonly endpoint: string,
     private readonly apiKey = '',
     private readonly fetchImpl: FetchLike = (input, init) => globalThis.fetch(input, init),
+    private readonly timeoutMs: number = LIMITS.ANKI_TIMEOUT_MS,
   ) {}
 
   async invoke<T>(action: string, params?: Record<string, unknown>): Promise<Result<T>> {
+    const trimmedKey = this.apiKey.trim();
     const body: Record<string, unknown> = { action, version: 6 };
-    if (params) body.params = params;
-    if (this.apiKey.trim()) body.key = this.apiKey.trim();
+    if (params) {
+      // AnkiConnect checks `key` on inner `multi` actions in many versions; propagate safely.
+      if (action === 'multi' && trimmedKey && Array.isArray(params.actions)) {
+        body.params = {
+          ...params,
+          actions: params.actions.map((sub) =>
+            sub && typeof sub === 'object'
+              ? { ...(sub as Record<string, unknown>), key: trimmedKey }
+              : sub,
+          ),
+        };
+      } else {
+        body.params = params;
+      }
+    }
+    if (trimmedKey) body.key = trimmedKey;
 
-    let res: Response;
-    try {
-      // Detach from `this` so Blink WebIDL never throws `Illegal invocation` on globalThis.fetch.
-      const doFetch = this.fetchImpl;
-      res = await doFetch(this.endpoint, {
+    const effectiveTimeout =
+      action === 'requestPermission'
+        ? Math.max(this.timeoutMs, LIMITS.ANKI_PERMISSION_TIMEOUT_MS)
+        : this.timeoutMs;
+    // Detach from `this` so Blink WebIDL never throws `Illegal invocation` on globalThis.fetch.
+    const doFetch = this.fetchImpl;
+    const fetched = await fetchWithTimeout(
+      doFetch,
+      this.endpoint,
+      {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
-      });
-    } catch (err) {
+      },
+      effectiveTimeout,
+    );
+    if (!fetched.ok) {
       return {
         ok: false,
         error: {
           code: 'ANKI_UNREACHABLE',
-          message: '无法连接 AnkiConnect，请确认桌面端 Anki 已打开并已安装 AnkiConnect 插件。',
+          message: fetched.timedOut
+            ? '连接 AnkiConnect 超时，请检查桌面端 Anki 是否被弹窗阻塞。'
+            : '无法连接 AnkiConnect，请确认桌面端 Anki 已打开并已安装 AnkiConnect 插件。',
           retryable: true,
-          detail: err instanceof Error ? err.message : String(err),
+          detail: fetched.error instanceof Error ? fetched.error.message : String(fetched.error),
         },
       };
     }
 
-    if (res.status === 403) {
-      return {
-        ok: false,
-        error: {
-          code: 'ANKI_PERMISSION_DENIED',
-          message: 'AnkiConnect 拒绝了当前扩展 Origin，请点击「授权并测试连接」。',
-          retryable: false,
-        },
-      };
-    }
-    if (!res.ok) {
-      return {
-        ok: false,
-        error: {
-          code: 'ANKI_UNKNOWN_ERROR',
-          message: `AnkiConnect HTTP ${res.status}`,
-          retryable: res.status >= 500,
-        },
-      };
-    }
-
-    let json: { result?: T; error?: string | null };
+    const { response: res, cleanup, isTimedOut, isAbortedByCaller } = fetched;
     try {
-      json = (await res.json()) as { result?: T; error?: string | null };
-    } catch {
-      return {
-        ok: false,
-        error: {
-          code: 'ANKI_UNKNOWN_ERROR',
-          message: 'AnkiConnect 返回了无效 JSON。',
-          retryable: false,
-        },
-      };
-    }
+      if (res.status === 403) {
+        return {
+          ok: false,
+          error: {
+            code: 'ANKI_PERMISSION_DENIED',
+            message: 'AnkiConnect 拒绝了当前扩展 Origin，请点击「授权并测试连接」。',
+            retryable: false,
+          },
+        };
+      }
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: {
+            code: 'ANKI_UNKNOWN_ERROR',
+            message: `AnkiConnect HTTP ${res.status}`,
+            retryable: res.status >= 500,
+          },
+        };
+      }
 
-    if (json.error) {
-      return { ok: false, error: classifyAnkiError(String(json.error)) };
+      let json: { result?: T; error?: string | null };
+      try {
+        json = (await res.json()) as { result?: T; error?: string | null };
+      } catch (err) {
+        if (isTimedOut() || isAbortedByCaller()) {
+          return {
+            ok: false,
+            error: {
+              code: 'ANKI_UNREACHABLE',
+              message: isTimedOut()
+                ? '读取 AnkiConnect 响应超时，请检查桌面端 Anki 是否被弹窗阻塞。'
+                : 'AnkiConnect 请求已取消。',
+              retryable: true,
+              detail: err instanceof Error ? err.message : String(err),
+            },
+          };
+        }
+        return {
+          ok: false,
+          error: {
+            code: 'ANKI_UNKNOWN_ERROR',
+            message: 'AnkiConnect 返回了无效 JSON。',
+            retryable: false,
+          },
+        };
+      }
+
+      if (json.error) {
+        return { ok: false, error: classifyAnkiError(String(json.error)) };
+      }
+      return { ok: true, data: json.result as T };
+    } finally {
+      cleanup();
     }
-    return { ok: true, data: json.result as T };
   }
 }
 
@@ -114,8 +169,58 @@ export interface AddableCheckResult {
   rejected: { note: CompiledNote; error: AppError }[];
 }
 
-function escapeAnkiQuery(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+// Fields that already contain escaped HTML, exact dedup keys, or Anki audio tags.
+const RAW_ANKI_FIELDS = new Set([
+  'ChunkKey',
+  'TargetKey',
+  'ClozeKey',
+  'SourceKey',
+  'EnableContextCard',
+  'AudioSentence',
+  'AudioContext',
+  'AudioSpoken',
+  'SentenceMarked',
+  'ContextMarked',
+  'SpokenMarked',
+  'EnglishMarked',
+  'ClozeText',
+  'GrammarNotes',
+  'GrammarDetails',
+  'NuanceNotes',
+  'AltAndNuance',
+]);
+
+function encodeAnkiNoteFields(fields: Readonly<Record<string, string>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(fields)) {
+    out[k] = RAW_ANKI_FIELDS.has(k) ? v : escapeHtml(v);
+  }
+  return out;
+}
+
+export function escapeAnkiQuery(value: string): string {
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\*/g, '\\*')
+    .replace(/_/g, '\\_');
+}
+
+function unwrapMultiIds(slot: unknown): Result<number[]> {
+  if (Array.isArray(slot)) return { ok: true, data: slot as number[] };
+  if (slot && typeof slot === 'object') {
+    const rec = slot as { result?: unknown; error?: unknown };
+    if (rec.error) return { ok: false, error: classifyAnkiError(String(rec.error)) };
+    if (Array.isArray(rec.result)) return { ok: true, data: rec.result as number[] };
+  }
+  return {
+    ok: false,
+    error: {
+      code: 'ANKI_UNKNOWN_ERROR',
+      message: 'AnkiConnect 批量查重返回异常子结果。',
+      retryable: true,
+    },
+  };
 }
 
 export class AnkiClient {
@@ -191,10 +296,17 @@ export class AnkiClient {
     if (unique.length === 0) return { ok: true, data: statuses };
 
     // Use a single multi-action call across both SpeakChunk v2 and classic TSC note types.
+    const normSentence = normalizeTypography(sentencePlain);
     const actions: { action: string; params: Record<string, unknown> }[] = [];
     for (const lemma of unique) {
-      const exactKey = escapeAnkiQuery(makeTargetKey(lemma, sentencePlain));
-      const escapedLemma = escapeAnkiQuery(lemma);
+      const exactKey = escapeAnkiQuery(makeTargetKey(lemma, normSentence));
+      const htmlLemma = escapeHtml(lemma);
+      const escapedLemma = escapeAnkiQuery(htmlLemma);
+      const rawLemma = escapeAnkiQuery(lemma);
+      const displayClauses =
+        htmlLemma !== lemma
+          ? `(note:"${NOTE_TYPES.TSC}" ("TargetDisplay:${escapedLemma}" OR "TargetDisplay:${rawLemma}")) OR (note:"${NOTE_TYPES.SPEAK_CHUNK}" ("ChunkDisplay:${escapedLemma}" OR "ChunkDisplay:${rawLemma}"))`
+          : `(note:"${NOTE_TYPES.TSC}" "TargetDisplay:${escapedLemma}") OR (note:"${NOTE_TYPES.SPEAK_CHUNK}" "ChunkDisplay:${escapedLemma}")`;
       actions.push({
         action: 'findNotes',
         params: {
@@ -204,7 +316,7 @@ export class AnkiClient {
       actions.push({
         action: 'findNotes',
         params: {
-          query: `(note:"${NOTE_TYPES.TSC}" "TargetDisplay:${escapedLemma}") OR (note:"${NOTE_TYPES.SPEAK_CHUNK}" "ChunkDisplay:${escapedLemma}")`,
+          query: displayClauses,
         },
       });
     }
@@ -214,10 +326,12 @@ export class AnkiClient {
 
     for (let i = 0; i < unique.length; i += 1) {
       const lemma = unique[i]!;
-      const sameRaw = multiRes.data[i * 2];
-      const allRaw = multiRes.data[i * 2 + 1];
-      const sameIds = Array.isArray(sameRaw) ? (sameRaw as number[]) : [];
-      const allIds = Array.isArray(allRaw) ? (allRaw as number[]) : [];
+      const sameParsed = unwrapMultiIds(multiRes.data[i * 2]);
+      if (!sameParsed.ok) return sameParsed;
+      const allParsed = unwrapMultiIds(multiRes.data[i * 2 + 1]);
+      if (!allParsed.ok) return allParsed;
+      const sameIds = sameParsed.data;
+      const allIds = allParsed.data;
       const sameSet = new Set(sameIds);
       const otherExists = allIds.some((id) => !sameSet.has(id));
       statuses[lemma.toLowerCase()] = {
@@ -238,9 +352,13 @@ export class AnkiClient {
     const payload = notes.map((n) => ({
       deckName,
       modelName: n.modelName,
-      fields: n.fields,
+      fields: encodeAnkiNoteFields(n.fields),
       tags: n.tags,
-      options: { allowDuplicate: false, duplicateScope: 'deck' },
+      options: {
+        allowDuplicate: false,
+        duplicateScope: 'deck',
+        duplicateScopeOptions: { deckName, checkChildren: true },
+      },
     }));
     const res = await this.transport.invoke<{ canAdd: boolean; error: string | null }[]>(
       'canAddNotesWithErrorDetail',
@@ -287,9 +405,13 @@ export class AnkiClient {
       note: {
         deckName,
         modelName: note.modelName,
-        fields: note.fields,
+        fields: encodeAnkiNoteFields(note.fields),
         tags: note.tags,
-        options: { allowDuplicate: false, duplicateScope: 'deck' },
+        options: {
+          allowDuplicate: false,
+          duplicateScope: 'deck',
+          duplicateScopeOptions: { deckName, checkChildren: true },
+        },
       },
     });
   }

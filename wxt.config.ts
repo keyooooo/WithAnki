@@ -34,7 +34,7 @@ export default defineConfig({
         suggested_key: {
           default: 'Alt+A',
         },
-        description: 'Open WithAnki side panel for selected text',
+        description: 'Open WithAnki for selected text',
       },
     },
     icons: {

@@ -23,7 +23,6 @@ export interface LlmProviderPreset {
   readonly defaultModel: string;
   readonly structuredMode: StructuredOutputMode;
   readonly requiresApiKey: boolean;
-  readonly disableThinkingStyle: 'none' | 'deepseek_off' | 'gemini_zero' | 'anthropic_off';
 }
 
 export const LLM_PROVIDER_PRESETS: readonly LlmProviderPreset[] = [
@@ -35,7 +34,6 @@ export const LLM_PROVIDER_PRESETS: readonly LlmProviderPreset[] = [
     defaultModel: 'gpt-4o-mini',
     structuredMode: 'json_schema',
     requiresApiKey: true,
-    disableThinkingStyle: 'none',
   },
   {
     id: 'deepseek',
@@ -45,7 +43,6 @@ export const LLM_PROVIDER_PRESETS: readonly LlmProviderPreset[] = [
     defaultModel: 'deepseek-chat',
     structuredMode: 'json_object',
     requiresApiKey: true,
-    disableThinkingStyle: 'deepseek_off',
   },
   {
     id: 'anthropic',
@@ -55,7 +52,6 @@ export const LLM_PROVIDER_PRESETS: readonly LlmProviderPreset[] = [
     defaultModel: 'claude-haiku-5-5',
     structuredMode: 'anthropic_json',
     requiresApiKey: true,
-    disableThinkingStyle: 'anthropic_off',
   },
   {
     id: 'gemini',
@@ -65,7 +61,6 @@ export const LLM_PROVIDER_PRESETS: readonly LlmProviderPreset[] = [
     defaultModel: 'gemini-3.5-flash-lite',
     structuredMode: 'gemini_schema',
     requiresApiKey: true,
-    disableThinkingStyle: 'gemini_zero',
   },
   {
     id: 'openrouter',
@@ -75,7 +70,6 @@ export const LLM_PROVIDER_PRESETS: readonly LlmProviderPreset[] = [
     defaultModel: 'openai/gpt-4o-mini',
     structuredMode: 'json_object',
     requiresApiKey: true,
-    disableThinkingStyle: 'none',
   },
   {
     id: 'siliconflow',
@@ -85,7 +79,6 @@ export const LLM_PROVIDER_PRESETS: readonly LlmProviderPreset[] = [
     defaultModel: 'deepseek-ai/DeepSeek-V3',
     structuredMode: 'json_object',
     requiresApiKey: true,
-    disableThinkingStyle: 'none',
   },
   {
     id: 'qwen',
@@ -95,7 +88,6 @@ export const LLM_PROVIDER_PRESETS: readonly LlmProviderPreset[] = [
     defaultModel: 'qwen-plus',
     structuredMode: 'json_object',
     requiresApiKey: true,
-    disableThinkingStyle: 'none',
   },
   {
     id: 'zhipu',
@@ -105,7 +97,6 @@ export const LLM_PROVIDER_PRESETS: readonly LlmProviderPreset[] = [
     defaultModel: 'glm-4-flash',
     structuredMode: 'json_object',
     requiresApiKey: true,
-    disableThinkingStyle: 'none',
   },
   {
     id: 'moonshot',
@@ -115,7 +106,6 @@ export const LLM_PROVIDER_PRESETS: readonly LlmProviderPreset[] = [
     defaultModel: 'moonshot-v1-8k',
     structuredMode: 'json_object',
     requiresApiKey: true,
-    disableThinkingStyle: 'none',
   },
   {
     id: 'ollama',
@@ -125,7 +115,6 @@ export const LLM_PROVIDER_PRESETS: readonly LlmProviderPreset[] = [
     defaultModel: 'qwen2.5:7b',
     structuredMode: 'json_object',
     requiresApiKey: false,
-    disableThinkingStyle: 'none',
   },
   {
     id: 'custom',
@@ -135,7 +124,6 @@ export const LLM_PROVIDER_PRESETS: readonly LlmProviderPreset[] = [
     defaultModel: 'gpt-4o-mini',
     structuredMode: 'json_object',
     requiresApiKey: true,
-    disableThinkingStyle: 'none',
   },
 ] as const;
 

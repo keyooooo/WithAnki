@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { type CompiledNote, NOTE_TYPES } from '../../shared/contracts';
 
 interface CardPreviewProps {
@@ -23,6 +23,12 @@ export function CardPreview({ notes, hasAzureTts, defaultOpen = true }: CardPrev
   const [side, setSide] = useState<'front' | 'back'>('back');
   const [speakTrack, setSpeakTrack] = useState<'c1' | 'c2'>('c2');
   const [idx, setIdx] = useState(0);
+
+  useEffect(() => {
+    if (notes.length > 0 && idx >= notes.length) {
+      setIdx(notes.length - 1);
+    }
+  }, [idx, notes.length]);
 
   if (notes.length === 0) return null;
   const safeIdx = Math.min(idx, notes.length - 1);

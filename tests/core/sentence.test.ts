@@ -49,4 +49,15 @@ describe('sentence normalization, mode detection, extraction, and clamping', () 
     expect(result.text.startsWith('lpha')).toBe(false);
     expect(result.text.endsWith('omeg')).toBe(false);
   });
+
+  it('does not leave orphan leading closing quotes when selecting a sentence right after a quoted sentence', () => {
+    const en = 'He said "Hello." Then he left.';
+    expect(extractSentenceAroundSelection(en, en.indexOf('Then'), en.indexOf('Then') + 4)).toBe(
+      'Then he left.',
+    );
+    const zh = '他说：“你好。”然后走了。';
+    expect(extractSentenceAroundSelection(zh, zh.indexOf('然后'), zh.indexOf('然后') + 2)).toBe(
+      '然后走了。',
+    );
+  });
 });

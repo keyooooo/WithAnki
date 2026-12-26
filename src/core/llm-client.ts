@@ -115,7 +115,9 @@ export async function analyzeSentence(opts: {
       ? 'zh_speak_v2'
       : 'zh_to_en_v1';
   const schemaHint =
-    opts.settings.structuredMode === 'json_object' || opts.settings.protocol === 'anthropic'
+    opts.settings.protocol === 'anthropic' ||
+    (opts.settings.protocol === 'openai-compatible' &&
+      opts.settings.structuredMode !== 'json_schema')
       ? `\nJSON example (compact single-line JSON only): ${jsonExample}`
       : '';
   const trimmedFocus = opts.selectedText?.trim() ?? '';
@@ -215,7 +217,13 @@ export async function analyzeSentence(opts: {
     };
   }
 
-  // Trigger at most LIMITS.MAX_REPAIR_ATTEMPTS (1) short targeted repair on failure/span mismatch.
+  // Trigger at most 1 short targeted repair on failure/span mismatch.
+  if (opts.signal?.aborted) {
+    return {
+      ok: false,
+      error: { code: 'LLM_NETWORK_ERROR', message: '请求已取消。', retryable: false },
+    };
+  }
   opts.onRepairStart?.();
   const reason = firstCheck.ok
     ? firstCheck.warnings.map((w) => w.message).join('; ')
@@ -251,6 +259,19 @@ export async function analyzeSentence(opts: {
     fetchImpl,
   });
 
+  if (opts.signal?.aborted) {
+    return repairRes.ok
+      ? {
+          ok: false,
+          error: {
+            code: 'LLM_NETWORK_ERROR',
+            message: '请求已取消。',
+            retryable: false,
+          },
+        }
+      : repairRes;
+  }
+
   let finalError = firstCheck.ok ? null : firstCheck.error;
   if (repairRes.ok) {
     totalUsage = addUsage(totalUsage, repairRes.data.usage);
@@ -260,13 +281,24 @@ export async function analyzeSentence(opts: {
       repairRes.data.hasReasoningOnly,
     );
     if (secondCheck.ok) {
+      if (!firstCheck.ok || secondCheck.warnings.length <= firstCheck.warnings.length) {
+        return {
+          ok: true,
+          data: {
+            payload: secondCheck.payload,
+            usage: totalUsage,
+            repaired: true,
+            warnings: secondCheck.warnings,
+          },
+        };
+      }
       return {
         ok: true,
         data: {
-          payload: secondCheck.payload,
+          payload: firstCheck.payload,
           usage: totalUsage,
-          repaired: true,
-          warnings: secondCheck.warnings,
+          repaired: false,
+          warnings: firstCheck.warnings,
         },
       };
     }
@@ -279,7 +311,7 @@ export async function analyzeSentence(opts: {
       data: {
         payload: firstCheck.payload,
         usage: totalUsage,
-        repaired: true,
+        repaired: false,
         warnings: firstCheck.warnings,
       },
     };

@@ -1,4 +1,4 @@
-import { sanitizePlainField } from './compiler';
+import { isWordChar, sanitizePlainField } from './text-match';
 
 const GLUE_WORDS = new Set([
   'a',
@@ -41,10 +41,6 @@ function maskPhrase(phrase: string): string {
     if (!hasLongWord && word.length >= 2) return `${word[0]}_`;
     return maskWord(word);
   });
-}
-
-function isWordChar(ch: string | undefined): boolean {
-  return Boolean(ch && /[A-Za-z0-9_]/.test(ch));
 }
 
 function findWordBoundedInterval(

@@ -1,4 +1,5 @@
-import { LIMITS, type StudyMode } from '../shared/contracts';
+import type { StudyMode } from '../shared/contracts';
+import { MAX_SELECTION_CHARS } from '../shared/ui-prefs';
 
 const ABBREVIATIONS = new Set([
   'dr',
@@ -91,6 +92,9 @@ export function extractSentenceAroundSelection(
   while (left > 0) {
     const ch = fullText[left - 1]!;
     if (SENTENCE_ENDERS.has(ch) && isSentenceBoundaryPeriod(fullText, left - 1)) {
+      while (left < safeStart && TRAILING_CLOSERS.has(fullText[left]!)) {
+        left += 1;
+      }
       break;
     }
     left -= 1;
@@ -120,7 +124,7 @@ export interface ClampedSelectionResult {
 export function clampSelectionLength(
   sentence: string,
   selectedText: string,
-  maxChars: number = LIMITS.MAX_SELECTION_CHARS,
+  maxChars: number = MAX_SELECTION_CHARS,
 ): ClampedSelectionResult {
   const normSentence = normalizeTypography(sentence);
   if (normSentence.length <= maxChars) {
