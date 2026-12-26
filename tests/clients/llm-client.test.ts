@@ -106,7 +106,7 @@ describe('LLM multi-provider client, repair cap, Ollama 403, and follow-up limit
         presetId: 'gemini',
         protocol: 'gemini',
         baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-        model: 'gemini-3.5-flash-lite',
+        model: 'gemini-2.5-flash',
         structuredMode: 'gemini_schema',
       }),
       fetchImpl: fetchMock,
@@ -389,6 +389,209 @@ describe('LLM multi-provider client, repair cap, Ollama 403, and follow-up limit
         spkZh: '告诉朋友你六点以后就下班自由了',
         alt: 'after work',
       });
+    }
+  });
+
+  it('handles Gemini thought parts, omits thinkingBudget for non-2.5-flash models, and uses max_completion_tokens for OpenAI reasoning models', async () => {
+    const sentBodies: Array<Record<string, unknown>> = [];
+    const geminiFetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      sentBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  { text: 'Let me think about the chunk...', thought: true },
+                  {
+                    text: JSON.stringify({
+                      tr: '他很快适应了。',
+                      gr: '日常口语',
+                      items: [
+                        {
+                          k: 'adapt',
+                          pos: 'v.',
+                          m: '适应',
+                          sp: [{ t: 'adapted', n: 1 }],
+                          ex: '',
+                          sc: '聊工作',
+                          snd: '',
+                          spk: 'He adapted fast.',
+                          spkZh: '他适应很快',
+                          alt: '',
+                        },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+          usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 80 },
+        }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+
+    const geminiRes = await analyzeSentence({
+      mode: 'en_study',
+      text: 'He adapted quickly.',
+      settings: makeSettings({
+        presetId: 'gemini',
+        protocol: 'gemini',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        model: 'gemini-2.5-pro',
+        structuredMode: 'gemini_schema',
+      }),
+      fetchImpl: geminiFetch,
+    });
+    expect(geminiRes.ok).toBe(true);
+    const genCfg = sentBodies[0]?.generationConfig as Record<string, unknown>;
+    expect(genCfg?.thinkingConfig).toBeUndefined();
+
+    // Gemini 3+ Flash also omits deprecated thinkingBudget
+    await analyzeSentence({
+      mode: 'en_study',
+      text: 'He adapted quickly.',
+      settings: makeSettings({
+        presetId: 'gemini',
+        protocol: 'gemini',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        model: 'gemini-3.5-flash-lite',
+        structuredMode: 'gemini_schema',
+      }),
+      fetchImpl: geminiFetch,
+    });
+    expect(
+      (sentBodies[1]?.generationConfig as Record<string, unknown>)?.thinkingConfig,
+    ).toBeUndefined();
+
+    // OpenAI reasoning model (o3-mini): uses max_completion_tokens and omits temperature
+    let o3Body: Record<string, unknown> = {};
+    const o3Fetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      o3Body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content: JSON.stringify({
+                  tr: '他很快适应了。',
+                  gr: '日常口语',
+                  items: [
+                    { k: 'adapt', pos: 'v.', m: '适应', sp: [{ t: 'adapted', n: 1 }], ex: '' },
+                  ],
+                }),
+              },
+            },
+          ],
+          usage: { prompt_tokens: 120, completion_tokens: 60 },
+        }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+
+    const o3Res = await analyzeSentence({
+      mode: 'en_study',
+      text: 'He adapted quickly.',
+      settings: makeSettings({ model: 'openai/o3-mini', cardMode: 'speak_chunk' }),
+      fetchImpl: o3Fetch,
+    });
+    expect(o3Res.ok).toBe(true);
+    expect(o3Body.max_completion_tokens).toBeDefined();
+    expect(o3Body.max_tokens).toBeUndefined();
+    expect(o3Body.temperature).toBeUndefined();
+
+    // Mid-body res.json() caller abort must classify as non-retryable LLM_NETWORK_ERROR (not LLM_SCHEMA_INVALID)
+    const abortCtrl = new AbortController();
+    const abortBodyFetch = vi.fn(
+      async (_url: RequestInfo | URL, init?: RequestInit) =>
+        ({
+          ok: true,
+          status: 200,
+          json: () =>
+            new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+              queueMicrotask(() => abortCtrl.abort());
+            }),
+        }) as unknown as Response,
+    ) as unknown as typeof fetch;
+    const abortRes = await analyzeSentence({
+      mode: 'en_study',
+      text: 'He adapted quickly.',
+      settings: makeSettings(),
+      signal: abortCtrl.signal,
+      fetchImpl: abortBodyFetch,
+    });
+    expect(abortRes.ok).toBe(false);
+    if (!abortRes.ok) {
+      expect(abortRes.error.code).toBe('LLM_NETWORK_ERROR');
+      expect(abortRes.error.retryable).toBe(false);
+    }
+  });
+
+  it('extracts JSON cleanly after preamble containing an unmatched quote and returns repaired:false when repair fails', async () => {
+    const withPreambleQuote =
+      'For the 12" monitor sentence:\n{"tr":"十二寸显示器。","gr":"名词短语"}';
+    expect(JSON.parse(stripJsonFences(withPreambleQuote))).toEqual({
+      tr: '十二寸显示器。',
+      gr: '名词短语',
+    });
+
+    // Attempt 1 has 1 valid item + 1 bad span warning; Repair Attempt 2 fails network -> falls back with repaired:false
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: 'stop',
+                message: {
+                  content: JSON.stringify({
+                    tr: '韧性很重要。',
+                    gr: '日常',
+                    items: [
+                      {
+                        k: 'resilience',
+                        pos: 'n.',
+                        m: '韧性',
+                        sp: [{ t: 'Resilience', n: 1 }],
+                        ex: '',
+                      },
+                      {
+                        k: 'ghost',
+                        pos: 'n.',
+                        m: '不存在',
+                        sp: [{ t: 'nonexistent', n: 1 }],
+                        ex: '',
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+            usage: { prompt_tokens: 100, completion_tokens: 50 },
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error('network down');
+    }) as unknown as typeof fetch;
+
+    const res = await analyzeSentence({
+      mode: 'en_study',
+      text: 'Resilience matters.',
+      settings: makeSettings(),
+      fetchImpl: fetchMock,
+    });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.data.repaired).toBe(false);
+      expect(res.data.warnings).toHaveLength(1);
     }
   });
 });

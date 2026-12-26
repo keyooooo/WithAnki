@@ -5,6 +5,10 @@
   "type": "module",
   "description": "Lightweight Chrome MV3 extension for LLM-assisted English sentence mining, Chinese-to-Native-English conversion, and Anki card generation",
   "license": "MIT",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "packageManager": "pnpm@10.33.0",
   "scripts": {
     "dev": "wxt",
     "build": "wxt build",

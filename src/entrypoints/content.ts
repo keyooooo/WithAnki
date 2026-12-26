@@ -10,15 +10,14 @@ import {
   extractSentenceAroundSelection,
   normalizeTypography,
 } from '../core/sentence';
-import { loadUiPrefs } from '../core/settings-store';
+import type { PendingSelection, Result, RuntimeMessage } from '../shared/contracts';
 import {
   DEFAULT_UI_PREFS,
-  type PendingSelection,
-  type Result,
-  type RuntimeMessage,
-  STORAGE_KEYS,
+  loadUiPrefs,
+  sanitizeUiPrefs,
+  UI_PREFS_STORAGE_KEY,
   type UiPrefs,
-} from '../shared/contracts';
+} from '../shared/ui-prefs';
 
 const BLOCK_SELECTOR =
   'p, li, td, th, dd, dt, blockquote, figcaption, article, section, div, h1, h2, h3, h4, h5, h6';
@@ -135,18 +134,22 @@ export default defineContentScript({
     let toastTimer: number | null = null;
     let debounceTimer: number | null = null;
 
+    // Clear any stale cached selection from a prior navigation on top-frame load.
+    if (isTopFrame) {
+      safeSendMessage({ type: 'CLEAR_ACTIVE_SELECTION' });
+    }
+
     // Only read non-secret UI prefs; content script never reads SETTINGS or API keys.
-    void loadUiPrefs().then((loaded) => {
-      uiPrefs = loaded;
-    });
+    void loadUiPrefs()
+      .then((loaded) => {
+        uiPrefs = loaded;
+      })
+      .catch(() => {});
     if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
       chrome.storage.onChanged.addListener((changes, area) => {
-        const uiChange = changes[STORAGE_KEYS.UI_PREFS];
+        const uiChange = changes[UI_PREFS_STORAGE_KEY];
         if (area === 'local' && uiChange?.newValue) {
-          uiPrefs = {
-            ...DEFAULT_UI_PREFS,
-            ...(uiChange.newValue as Partial<UiPrefs>),
-          };
+          uiPrefs = sanitizeUiPrefs(uiChange.newValue);
           if (uiPrefs.triggerPlacement === 'hidden') hideButton();
         }
       });
@@ -176,9 +179,14 @@ export default defineContentScript({
         if (msg.type === 'OPEN_FLOATING_WINDOW') {
           hideButton();
           const hasExplicitAnchor = Boolean(msg.payload && 'anchor' in msg.payload);
-          const anchor = hasExplicitAnchor ? (msg.payload?.anchor ?? null) : latestRect;
-          if (!hasExplicitAnchor && latestSnapshot) {
-            lastPinnedFingerprint = `${latestSnapshot.sentence}\0${latestSnapshot.selectedText}`;
+          const anchor = hasExplicitAnchor
+            ? (msg.payload?.anchor ?? null)
+            : (readSelectionRect() ?? latestRect);
+          if (!hasExplicitAnchor) {
+            const liveSnap = captureSelectionFromWindow(window) ?? latestSnapshot;
+            if (liveSnap) {
+              lastPinnedFingerprint = `${liveSnap.sentence}\0${liveSnap.selectedText}`;
+            }
           }
           floatingWindow?.open(anchor);
           sendResponse({ ok: true, data: null });
@@ -193,7 +201,7 @@ export default defineContentScript({
       host = document.createElement('div');
       host.setAttribute('data-withanki-host', '1');
       host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
-      const shadow = host.attachShadow({ mode: 'open' });
+      const shadow = host.attachShadow({ mode: 'closed' });
 
       const style = document.createElement('style');
       style.textContent = `
@@ -256,13 +264,15 @@ export default defineContentScript({
         e.stopPropagation();
       });
       button.addEventListener('click', (e) => {
+        if (!e.isTrusted) return;
         e.preventDefault();
         e.stopPropagation();
         if (!latestSnapshot) return;
         const anchorRect = latestRect;
         hideButton();
 
-        const canUseFloating = /^https?:$/i.test(window.location.protocol);
+        // Top frame checks its own protocol; subframes (e.g. about:srcdoc) let background check sender.tab.url.
+        const canUseFloating = !isTopFrame || /^https?:$/i.test(window.location.protocol);
         const useFloating = uiPrefs.displayMode === 'floating' && canUseFloating;
         if (useFloating && isTopFrame) {
           lastPinnedFingerprint = `${latestSnapshot.sentence}\0${latestSnapshot.selectedText}`;
@@ -375,6 +385,7 @@ export default defineContentScript({
     }
 
     document.addEventListener('mouseup', (e) => {
+      if (!e.isTrusted) return;
       if (host && e.target === host) return;
       const path = e.composedPath?.() ?? [];
       if (
@@ -386,6 +397,7 @@ export default defineContentScript({
     });
 
     document.addEventListener('keyup', (e) => {
+      if (!e.isTrusted) return;
       if (e.key === 'Shift' || e.key.startsWith('Arrow')) {
         scheduleSelectionCapture(e.altKey);
       }

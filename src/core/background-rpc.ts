@@ -28,6 +28,12 @@ export async function refreshQueueBadge(): Promise<void> {
   }
 }
 
+export async function recoverStaleSyncingQueue(): Promise<void> {
+  if (syncInProgress) return;
+  await queueStore.recoverStaleSyncing();
+  await refreshQueueBadge();
+}
+
 export async function setFallbackPendingBadge(): Promise<void> {
   const qCount = (await queueStore.list()).length;
   await chrome.action.setBadgeText({ text: qCount > 0 ? String(qCount) : '1' });
@@ -89,7 +95,7 @@ export async function handleBackgroundRpc(msg: RuntimeMessage): Promise<Result<u
       return {
         ok: false,
         error: {
-          code: 'ANKI_EDITOR_LOCKED',
+          code: 'QUEUE_SYNC_BUSY',
           message: '离线队列正在同步中，请稍候完成。',
           retryable: true,
         },
@@ -113,12 +119,32 @@ export async function handleBackgroundRpc(msg: RuntimeMessage): Promise<Result<u
   }
 
   if (msg.type === 'REMOVE_QUEUE_ITEM') {
+    if (syncInProgress) {
+      return {
+        ok: false,
+        error: {
+          code: 'QUEUE_SYNC_BUSY',
+          message: '离线队列正在同步中，请稍候完成后再删除。',
+          retryable: true,
+        },
+      };
+    }
     const res = await queueStore.remove([msg.payload.id]);
     await refreshQueueBadge();
     return res;
   }
 
   if (msg.type === 'CLEAR_QUEUE') {
+    if (syncInProgress) {
+      return {
+        ok: false,
+        error: {
+          code: 'QUEUE_SYNC_BUSY',
+          message: '离线队列正在同步中，请稍候完成后再清空。',
+          retryable: true,
+        },
+      };
+    }
     const res = await queueStore.clear();
     await refreshQueueBadge();
     return res;

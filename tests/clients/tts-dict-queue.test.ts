@@ -184,4 +184,94 @@ describe('Azure TTS, Free Dictionary IPA, OfflineQueueStore, and SettingsStore',
       vi.unstubAllGlobals();
     }
   });
+
+  it('catches res.arrayBuffer() errors in Azure TTS, strips XML control chars, coerces null settings, and deduplicates IPA case-insensitively', async () => {
+    const brokenStreamFetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => {
+        throw new Error('stream aborted');
+      },
+    })) as unknown as typeof fetch;
+
+    const streamRes = await synthesizeAzureTts(
+      'Hello \x07world.',
+      { region: 'eastus', key: 'az-key', voice: '' },
+      brokenStreamFetch,
+    );
+    expect(streamRes.ok).toBe(false);
+    if (!streamRes.ok) expect(streamRes.error.code).toBe('TTS_FAILED_FALLBACK');
+
+    // Control char stripped in SSML & blank voice resolves to default voice
+    let sentSsml = '';
+    const okFetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      sentSsml = String(init?.body ?? '');
+      return new Response(new Uint8Array([1, 2, 3]).buffer, { status: 200 });
+    }) as unknown as typeof fetch;
+    const okTts = await synthesizeAzureTts(
+      'Hi \x00\x07there.',
+      { region: 'eastus', key: 'az-key', voice: '' },
+      okFetch,
+    );
+    expect(okTts.ok).toBe(true);
+    expect(sentSsml).not.toContain('\x07');
+    expect(sentSsml).toContain('en-US-AvaMultilingualNeural');
+
+    // Null persisted fields in chrome.storage.local safely fall back to DEFAULT_SETTINGS
+    const nullDual: DualStorage = {
+      localGet: async () => ({
+        [STORAGE_KEYS.SETTINGS]: {
+          azureTtsRegion: null,
+          azureTtsKey: null,
+          apiKey: null,
+          deckName: 'MyDeck',
+          presetId: 'nonexistent-preset',
+          cardMode: 'invalid_mode',
+        },
+      }),
+      localSet: async () => {},
+      sessionGet: async () => ({}),
+      sessionSet: async () => {},
+    };
+    const safeSettings = await loadSettings(nullDual);
+    expect(safeSettings.azureTtsRegion).toBe('');
+    expect(safeSettings.azureTtsKey).toBe('');
+    expect(safeSettings.apiKey).toBe('');
+    expect(safeSettings.deckName).toBe('MyDeck');
+    expect(safeSettings.presetId).toBe(DEFAULT_SETTINGS.presetId);
+    expect(safeSettings.cardMode).toBe('speak_chunk');
+
+    // Cross-deck OfflineQueueStore dedup preserves same note.id in distinct decks & recovers stale syncing
+    const queue = new OfflineQueueStore(null);
+    const sampleNote = {
+      id: 'same-note-id',
+      modelName: NOTE_TYPES.SPEAK_CHUNK,
+      fields: {},
+      tags: [],
+      sentencePlainForTts: 'Hi.',
+      label: 'hi',
+    };
+    await queue.enqueue('DeckA', [sampleNote]);
+    await queue.enqueue('DeckB', [sampleNote]);
+    const queued = await queue.list();
+    expect(queued).toHaveLength(2);
+    expect(queued.map((x) => `${x.deckName}:${x.id}`)).toEqual([
+      'DeckA:same-note-id',
+      'DeckB:DeckB::same-note-id',
+    ]);
+    await queue.updateStatus(queued[0]!.id, 'syncing');
+    const rec = await queue.recoverStaleSyncing();
+    expect(rec.ok && rec.data).toBe(1);
+    expect((await queue.list())[0]?.status).toBe('pending');
+
+    // Case-insensitive IPA dedup fires only 1 fetch for ["Vital", "vital"]
+    const dictUrls: string[] = [];
+    const dictFetch = vi.fn(async (u: RequestInfo | URL) => {
+      dictUrls.push(String(u));
+      return new Response(JSON.stringify([{ phonetic: '/ˈvaɪtəl/' }]), { status: 200 });
+    }) as unknown as typeof fetch;
+    const ipaMap = await lookupIpaBatch(['Vital', 'vital'], dictFetch, 500);
+    expect(dictUrls).toHaveLength(1);
+    expect(ipaMap).toEqual({ vital: '/ˈvaɪtəl/' });
+  });
 });

@@ -1,32 +1,42 @@
 import { sha256Hex } from './hash';
 import type { LlmProtocol, LlmProviderPresetId, StructuredOutputMode } from './presets';
+import {
+  DEFAULT_UI_PREFS,
+  type DisplayMode,
+  MAX_SELECTION_CHARS,
+  UI_PREFS_STORAGE_KEY,
+  type UiPrefs,
+} from './ui-prefs';
 
 export * from './presets';
+export * from './ui-prefs';
 
 export type StudyMode = 'en_study' | 'zh_to_en';
-export type DisplayMode = 'floating' | 'sidepanel';
-export type TriggerPlacement = 'above' | 'below' | 'hidden';
 export type CardTemplateMode = 'speak_chunk' | 'classic';
 
 export const LIMITS = {
-  MAX_SELECTION_CHARS: 600,
+  MAX_SELECTION_CHARS,
   MAX_FOLLOWUP_TURNS: 3,
   MAX_FOLLOWUP_TOKENS: 300,
-  MAX_REPAIR_ATTEMPTS: 1,
   MAX_QUEUE_ITEMS: 500,
   MAX_DIAGNOSTIC_EVENTS: 50,
   DICT_TIMEOUT_MS: 1500,
+  ANKI_TIMEOUT_MS: 10_000,
+  ANKI_PERMISSION_TIMEOUT_MS: 60_000,
+  TTS_TIMEOUT_MS: 10_000,
+  LLM_TIMEOUT_MS: 45_000,
   BUNDLE_MAX_BYTES: 250 * 1024,
   SYSTEM_PROMPT_MAX_TOKENS_EST: 200,
 } as const;
 
 export const STORAGE_KEYS = {
   SETTINGS: 'withanki.settings.v1',
-  UI_PREFS: 'withanki.uiPrefs.v1',
+  UI_PREFS: UI_PREFS_STORAGE_KEY,
   SESSION_KEYS: 'withanki.sessionKeys.v1',
   PENDING_SELECTION: 'withanki.pendingSelection.v1',
   ACTIVE_SELECTIONS: 'withanki.activeSelections.v1',
   SESSION_SNAPSHOT: 'withanki.sessionSnapshot.v1',
+  DOCK_HANDOFF: 'withanki.dockHandoff.v1',
   OFFLINE_QUEUE: 'withanki.offlineQueue.v1',
   DIAGNOSTICS: 'withanki.diagnostics.v1',
   MULTI_CARD_TIP_SHOWN: 'withanki.multiCardTipShown.v1',
@@ -95,7 +105,6 @@ export const NOTE_TYPE_FIELDS = {
 
 export type ErrorCode =
   | 'SELECTION_EMPTY'
-  | 'SELECTION_TOO_LONG'
   | 'SIDE_PANEL_GESTURE_REQUIRED'
   | 'HOST_PERMISSION_DENIED'
   | 'LLM_NOT_CONFIGURED'
@@ -112,6 +121,7 @@ export type ErrorCode =
   | 'ANKI_DUPLICATE'
   | 'ANKI_UNKNOWN_ERROR'
   | 'TTS_FAILED_FALLBACK'
+  | 'QUEUE_SYNC_BUSY'
   | 'QUEUE_STORAGE_ERROR';
 
 export interface AppError {
@@ -122,18 +132,6 @@ export interface AppError {
 }
 
 export type Result<T> = { ok: true; data: T } | { ok: false; error: AppError };
-
-export interface UiPrefs {
-  displayMode: DisplayMode;
-  triggerPlacement: TriggerPlacement;
-  triggerRequireAlt: boolean;
-}
-
-export const DEFAULT_UI_PREFS: UiPrefs = {
-  displayMode: 'floating',
-  triggerPlacement: 'above',
-  triggerRequireAlt: false,
-};
 
 export interface WithAnkiSettings extends UiPrefs {
   presetId: LlmProviderPresetId;
@@ -261,7 +259,7 @@ export interface FollowupTurn {
 export type StudySessionStatus =
   'idle' | 'analyzing' | 'repairing' | 'ready' | 'importing' | 'completed' | 'error';
 
-export type QueueItemStatus = 'pending' | 'syncing' | 'synced' | 'duplicate_skipped' | 'failed';
+export type QueueItemStatus = 'pending' | 'syncing' | 'failed';
 
 export interface QueueItem {
   id: string;
@@ -359,6 +357,20 @@ export type RuntimeMessage =
       type: 'CLEAR_QUEUE';
     };
 
+export const REGISTER_LABELS: Record<ZhToEnLlmPayload['reg'], string> = {
+  casual: '口语 casual',
+  neutral: '自然 neutral',
+  formal: '正式 formal',
+};
+
+export function resolveAzureTtsVoice(voice: string | undefined): string {
+  return voice?.trim() || DEFAULT_SETTINGS.azureTtsVoice;
+}
+
+export function buildOllamaOriginsCommand(extId?: string): string {
+  return `OLLAMA_ORIGINS="chrome-extension://${extId || '<你的扩展ID>'}" ollama serve`;
+}
+
 export function normalizeKeyText(text: string): string {
   return text.trim().replace(/\s+/g, ' ').toLowerCase();
 }
@@ -370,7 +382,10 @@ export function makeTargetKey(lemma: string, sentencePlain: string): string {
 }
 
 export function makeClozeKey(sentencePlain: string, spans: readonly SpanRef[]): string {
-  const normSpanSig = spans.map((s) => `${normalizeKeyText(s.t)}:${s.n}`).join('+');
+  const normSpanSig = spans
+    .map((s) => `${normalizeKeyText(s.t)}:${s.n}`)
+    .sort()
+    .join('+');
   const hash = sha256Hex(`${normalizeKeyText(sentencePlain)}|${normSpanSig}`).slice(0, 8);
   return `cloze | #${hash}`;
 }

@@ -59,20 +59,44 @@ describe('Floating window overlay, Read Frog anti-collision, and UI_PREFS isolat
     const onDock = vi.fn();
     const onClose = vi.fn();
     const extOrigin = 'chrome-extension://test-id';
+    // Production default (requireTrustedEvents: true) rejects synthetic untrusted clicks and hides ShadowRoot
+    const strictOnDock = vi.fn();
+    const strictCtrl = new FloatingWindowController({
+      iframeUrl: `${extOrigin}/sidepanel.html?floating=1`,
+      extensionOrigin: extOrigin,
+      onDockSidePanel: strictOnDock,
+      onClose: vi.fn(),
+    });
     const ctrl = new FloatingWindowController({
       iframeUrl: `${extOrigin}/sidepanel.html?floating=1`,
       extensionOrigin: extOrigin,
       onDockSidePanel: onDock,
       onClose,
+      requireTrustedEvents: false,
     });
+    const origInnerWidth = window.innerWidth;
+    const origInnerHeight = window.innerHeight;
 
     try {
+      strictCtrl.open(null);
+      const strictHost = document.querySelector('[data-withanki-float="1"]') as HTMLDivElement;
+      expect(strictHost.shadowRoot).toBeNull();
+      const strictDock = strictCtrl
+        .getShadowRootForTest()
+        ?.querySelector('button[aria-label="切换到右侧边栏"]') as HTMLButtonElement;
+      strictDock.click(); // isTrusted === false -> MUST be ignored in production default!
+      expect(strictCtrl.isOpen()).toBe(true);
+      expect(strictOnDock).not.toHaveBeenCalled();
+      strictCtrl.destroy();
+
       ctrl.open({ left: 100, top: 150, right: 350, bottom: 180 });
       expect(ctrl.isOpen()).toBe(true);
 
       const host = document.querySelector('[data-withanki-float="1"]') as HTMLDivElement;
       expect(host).not.toBeNull();
-      const iframe = host.shadowRoot?.querySelector('iframe') as HTMLIFrameElement;
+      expect(host.shadowRoot).toBeNull();
+      const shadow = ctrl.getShadowRootForTest()!;
+      const iframe = shadow.querySelector('iframe') as HTMLIFrameElement;
       expect(iframe?.getAttribute('src')).toBe(`${extOrigin}/sidepanel.html?floating=1`);
       expect(iframe?.getAttribute('allow')).toContain('clipboard-write');
 
@@ -102,21 +126,40 @@ describe('Floating window overlay, Read Frog anti-collision, and UI_PREFS isolat
       );
       expect(ctrl.isOpen()).toBe(true);
 
-      // Pin prevents outside click and resize clamps window inside shrunk viewport
+      // Pin prevents outside click; real left-drag moves window while right-click does NOT freeze iframe
       ctrl.setPinned(true);
       document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
       expect(ctrl.isOpen()).toBe(true);
 
-      const winEl = host.shadowRoot?.querySelector('.wa-win') as HTMLDivElement;
-      winEl.style.left = '900px';
+      const winEl = shadow.querySelector('.wa-win') as HTMLDivElement;
+      const bar = shadow.querySelector('.wa-bar') as HTMLDivElement;
+      const beforeLeft = Number.parseFloat(winEl.style.left);
+
+      // Right-click (button=2) on title bar must NOT initiate drag or disable iframe pointerEvents
+      bar.dispatchEvent(new PointerEvent('pointerdown', { button: 2, clientX: 100, clientY: 100 }));
+      expect(iframe.style.pointerEvents).not.toBe('none');
+
+      // Real left-drag (button=0) moves window and restores iframe pointerEvents on pointerup
+      bar.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 400, clientY: 100 }));
+      expect(iframe.style.pointerEvents).toBe('none');
+      bar.dispatchEvent(new PointerEvent('pointermove', { clientX: 650, clientY: 120 }));
+      bar.dispatchEvent(new PointerEvent('pointerup'));
+      expect(iframe.style.pointerEvents).toBe('auto');
+      expect(Number.parseFloat(winEl.style.left)).not.toBe(beforeLeft);
+
+      // Viewport shrink clamps BOTH position and responsive height
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: 600 });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 460 });
       window.dispatchEvent(new Event('resize'));
       expect(Number.parseFloat(winEl.style.left)).toBeLessThanOrEqual(600 - 396);
+      expect(Number.parseFloat(winEl.style.height)).toBeLessThanOrEqual(Math.round(460 * 0.78));
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 760 });
 
       // Double-clicking the title bar resets dragged position cleanly to default right-edge anchor
-      winEl.style.left = '20px';
-      const bar = host.shadowRoot?.querySelector('.wa-bar') as HTMLDivElement;
+      bar.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 500, clientY: 100 }));
+      bar.dispatchEvent(new PointerEvent('pointermove', { clientX: 50, clientY: 100 }));
+      bar.dispatchEvent(new PointerEvent('pointerup'));
       bar.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
       expect(Number.parseFloat(winEl.style.left)).toBeGreaterThan(500);
 
@@ -145,13 +188,16 @@ describe('Floating window overlay, Read Frog anti-collision, and UI_PREFS isolat
       // Reopen (pinned state was reset on close) and click dock button
       ctrl.open(null);
       expect(ctrl.isPinned()).toBe(false);
-      const dockBtn = document
-        .querySelector('[data-withanki-float="1"]')
-        ?.shadowRoot?.querySelector('button[aria-label="切换到右侧边栏"]') as HTMLButtonElement;
+      const dockBtn = ctrl
+        .getShadowRootForTest()
+        ?.querySelector('button[aria-label="切换到右侧边栏"]') as HTMLButtonElement;
       dockBtn.click();
       expect(ctrl.isOpen()).toBe(false);
       expect(onDock).toHaveBeenCalledTimes(1);
     } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight });
+      strictCtrl.destroy();
       ctrl.destroy();
       errSpy.mockRestore();
     }

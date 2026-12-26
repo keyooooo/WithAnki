@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import type { CompiledVocabEntry } from '../../core/compiler';
 import type {
   AnkiDupStatus,
+  AppError,
   CardTemplateMode,
   CompiledNote,
   EnStudyLlmPayload,
@@ -17,15 +18,15 @@ interface StudyPanelProps {
   vocabEntries: CompiledVocabEntry[];
   clozeNote: CompiledNote | null;
   checkedIds: Record<string, boolean>;
-  speakCards: Readonly<Record<number, boolean>>;
   dupStatuses: Record<string, AnkiDupStatus>;
   followups: FollowupTurn[];
   followupBusy: boolean;
+  followupError?: AppError | null;
   onToggleNote: (checkKey: string) => void;
   onSetNotesChecked: (keys: readonly string[], checked: boolean) => void;
   onToggleSpeakCard: (itemIndex: number, currentEnabled: boolean) => void;
   onUpdateMeaning: (itemIndex: number, meaning: string) => void;
-  onAskFollowup: (question: string) => void;
+  onAskFollowup: (question: string) => Promise<boolean>;
 }
 
 export function StudyPanel(props: StudyPanelProps) {
@@ -209,6 +210,7 @@ export function StudyPanel(props: StudyPanelProps) {
         placeholder="继续追问口语用法，如：跟同事聊天怎么说更自然？（最多 3 轮）"
         followups={props.followups}
         busy={props.followupBusy}
+        error={props.followupError}
         onAsk={props.onAskFollowup}
       />
     </>

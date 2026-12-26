@@ -62,19 +62,24 @@ export class OfflineQueueStore {
     return this.runSerialized(async () => {
       try {
         const current = await this.list();
+        const existingDeckKeys = new Set(
+          current.map((item) => `${item.deckName}\0${item.note.id}`),
+        );
         const existingIds = new Set(current.map((item) => item.id));
         const now = Date.now();
         const added: QueueItem[] = [];
 
         for (const note of notes) {
-          if (existingIds.has(note.id)) continue;
+          const deckNoteKey = `${deckName}\0${note.id}`;
+          if (existingDeckKeys.has(deckNoteKey)) continue;
           // Strip audio fields so offline queue strictly holds lightweight text cards only.
           const cleanFields = { ...note.fields };
           for (const audioKey of ['AudioSentence', 'AudioContext', 'AudioSpoken']) {
             if (audioKey in cleanFields) cleanFields[audioKey] = '';
           }
+          const queueId = existingIds.has(note.id) ? `${deckName}::${note.id}` : note.id;
           const item: QueueItem = {
-            id: note.id,
+            id: queueId,
             deckName,
             note: { ...note, fields: cleanFields },
             status: 'pending',
@@ -82,6 +87,7 @@ export class OfflineQueueStore {
             createdAt: now,
             updatedAt: now,
           };
+          existingDeckKeys.add(deckNoteKey);
           existingIds.add(item.id);
           added.push(item);
         }
@@ -147,6 +153,35 @@ export class OfflineQueueStore {
           error: {
             code: 'QUEUE_STORAGE_ERROR',
             message: '移除队列条目失败。',
+            retryable: true,
+            detail: err instanceof Error ? err.message : String(err),
+          },
+        };
+      }
+    });
+  }
+
+  recoverStaleSyncing(): Promise<Result<number>> {
+    return this.runSerialized(async () => {
+      try {
+        const current = await this.list();
+        let recovered = 0;
+        const now = Date.now();
+        const next = current.map((item) => {
+          if (item.status !== 'syncing') return item;
+          recovered += 1;
+          return { ...item, status: 'pending' as const, updatedAt: now };
+        });
+        if (recovered > 0) {
+          await this.save(next);
+        }
+        return { ok: true, data: recovered };
+      } catch (err) {
+        return {
+          ok: false,
+          error: {
+            code: 'QUEUE_STORAGE_ERROR',
+            message: '恢复离线队列状态失败。',
             retryable: true,
             detail: err instanceof Error ? err.message : String(err),
           },

@@ -1,9 +1,13 @@
-import { makeAudioFilename, type Result } from '../shared/contracts';
+import { LIMITS, makeAudioFilename, type Result, resolveAzureTtsVoice } from '../shared/contracts';
+import { type FetchLike, fetchWithTimeout } from './http-timeout';
 
-export type FetchLike = typeof fetch;
+export type { FetchLike };
 
 function escapeXml(text: string): string {
-  return text
+  // Strip XML 1.0 illegal control characters (common in PDF copy-paste) before escaping.
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional XML 1.0 control char sanitization
+  const cleaned = text.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '');
+  return cleaned
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -36,10 +40,11 @@ export async function synthesizeAzureTts(
   sentencePlain: string,
   config: AzureTtsConfig,
   fetchImpl: FetchLike = fetch,
+  timeoutMs: number = LIMITS.TTS_TIMEOUT_MS,
 ): Promise<Result<SynthesizedAudio>> {
   const region = config.region.trim();
   const key = config.key.trim();
-  const voice = config.voice.trim() || 'en-US-AvaMultilingualNeural';
+  const voice = resolveAzureTtsVoice(config.voice);
   const text = sentencePlain.trim();
 
   if (!region || !key || !text) {
@@ -53,14 +58,15 @@ export async function synthesizeAzureTts(
     };
   }
 
-  const langMatch = voice.match(/^([a-z]{2}-[A-Z]{2})/);
+  const langMatch = voice.match(/^([a-z]{2,3}-[a-z]{2})/i);
   const xmlLang = langMatch?.[1] ?? 'en-US';
   const ssml = `<speak version="1.0" xml:lang="${xmlLang}"><voice name="${escapeXml(voice)}">${escapeXml(text)}</voice></speak>`;
   const url = `https://${encodeURIComponent(region)}.tts.speech.microsoft.com/cognitiveservices/v1`;
 
-  let res: Response;
-  try {
-    res = await fetchImpl(url, {
+  const fetched = await fetchWithTimeout(
+    fetchImpl,
+    url,
+    {
       method: 'POST',
       headers: {
         'Ocp-Apim-Subscription-Key': key,
@@ -69,47 +75,70 @@ export async function synthesizeAzureTts(
         'User-Agent': 'WithAnki',
       },
       body: ssml,
-    });
-  } catch (err) {
-    return {
-      ok: false,
-      error: {
-        code: 'TTS_FAILED_FALLBACK',
-        message: 'Azure TTS 网络请求失败，已自动回退模板原生语音。',
-        retryable: true,
-        detail: err instanceof Error ? err.message : String(err),
-      },
-    };
-  }
-
-  if (!res.ok) {
-    return {
-      ok: false,
-      error: {
-        code: 'TTS_FAILED_FALLBACK',
-        message: `Azure TTS 返回 HTTP ${res.status}，已自动回退模板原生语音。`,
-        retryable: res.status >= 500 || res.status === 429,
-      },
-    };
-  }
-
-  const buf = await res.arrayBuffer();
-  if (buf.byteLength === 0) {
-    return {
-      ok: false,
-      error: {
-        code: 'TTS_FAILED_FALLBACK',
-        message: 'Azure TTS 返回空音频，已自动回退模板原生语音。',
-        retryable: true,
-      },
-    };
-  }
-
-  return {
-    ok: true,
-    data: {
-      filename: makeAudioFilename(text, voice),
-      base64: arrayBufferToBase64(buf),
     },
-  };
+    timeoutMs,
+  );
+  if (!fetched.ok) {
+    return {
+      ok: false,
+      error: {
+        code: 'TTS_FAILED_FALLBACK',
+        message: fetched.timedOut
+          ? 'Azure TTS 请求超时，已自动回退模板原生语音。'
+          : 'Azure TTS 网络请求失败，已自动回退模板原生语音。',
+        retryable: true,
+        detail: fetched.error instanceof Error ? fetched.error.message : String(fetched.error),
+      },
+    };
+  }
+
+  const { response: res, cleanup } = fetched;
+  try {
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: {
+          code: 'TTS_FAILED_FALLBACK',
+          message: `Azure TTS 返回 HTTP ${res.status}，已自动回退模板原生语音。`,
+          retryable: res.status >= 500 || res.status === 429,
+        },
+      };
+    }
+
+    let buf: ArrayBuffer;
+    try {
+      buf = await res.arrayBuffer();
+    } catch (err) {
+      return {
+        ok: false,
+        error: {
+          code: 'TTS_FAILED_FALLBACK',
+          message: '读取 Azure TTS 音频流失败，已自动回退模板原生语音。',
+          retryable: true,
+          detail: err instanceof Error ? err.message : String(err),
+        },
+      };
+    }
+
+    if (buf.byteLength === 0) {
+      return {
+        ok: false,
+        error: {
+          code: 'TTS_FAILED_FALLBACK',
+          message: 'Azure TTS 返回空音频，已自动回退模板原生语音。',
+          retryable: true,
+        },
+      };
+    }
+
+    return {
+      ok: true,
+      data: {
+        filename: makeAudioFilename(text, voice),
+        base64: arrayBufferToBase64(buf),
+      },
+    };
+  } finally {
+    cleanup();
+  }
 }

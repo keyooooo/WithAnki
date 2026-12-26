@@ -79,9 +79,23 @@ describe('deterministic span & template compiler', () => {
     if (res.ok) {
       expect(res.data).not.toContain('<script>');
       expect(res.data).toContain('&lt;script&gt;');
-      expect(res.data).toContain('{{c1::Not only::倒装 : 结构) )}}');
-      expect(res.data).toContain('{{c1::but also::倒装 : 结构) )}}');
+      expect(res.data).toContain('{{c1::Not only::倒装&#58;&#58;结构&#125;&#125;}}');
+      expect(res.data).toContain('{{c1::but also::倒装&#58;&#58;结构&#125;&#125;}}');
       expect(res.data).not.toContain('{{c2::');
+    }
+
+    // Surrounding literal {{c2::...}} and boundary } / : must never collide with Anki Cloze parser
+    const edge = compileClozeText(
+      'In Anki, {{c2::cloze}} hides {x} when Off the Clock: starts.',
+      [{ t: 'Off the Clock:', n: 1 }],
+      '习语',
+    );
+    expect(edge.ok).toBe(true);
+    if (edge.ok) {
+      expect(edge.data).not.toContain('{{c2::');
+      expect(edge.data).toContain('&#123;&#123;c2&#58;&#58;cloze&#125;&#125;');
+      expect(edge.data).toContain('{{c1::Off the Clock&#58;::习语}}');
+      expect(edge.data).not.toContain(':::');
     }
   });
 
@@ -180,5 +194,46 @@ describe('deterministic span & template compiler', () => {
     expect(out.vocabEntries[0]!.itemIndex).toBe(1);
     expect(out.vocabEntries[0]!.note.fields.IPA_POS).not.toContain('<');
     expect(out.vocabEntries[0]!.note.fields.IPA_POS).not.toContain('>');
+  });
+
+  it('matches spans containing < or >, merges overlapping zh_to_en highlights, and disambiguates duplicate lemmas', () => {
+    const ltGt = compileEnStudyNotes(
+      'Use x < 5 or a -> b in Python.',
+      {
+        tr: '在 Python 里使用 x < 5 或 a -> b。',
+        gr: '比较运算符',
+        items: [
+          { k: 'x < 5', pos: 'expr.', m: '小于 5', sp: [{ t: 'x < 5', n: 1 }], ex: '' },
+          { k: 'mark', pos: 'n.', m: '记号', sp: [{ t: 'Python', n: 1 }], ex: '' },
+          { k: 'mark', pos: 'v.', m: '标记', sp: [{ t: 'Use', n: 1 }], ex: '' },
+        ],
+        clz: null,
+      },
+      CTX,
+    );
+    expect(ltGt.errors).toEqual([]);
+    expect(ltGt.vocabNotes).toHaveLength(3);
+    expect(ltGt.vocabNotes[0]!.fields.SentenceMarked).toContain(
+      '<mark class="wa-hl">x &lt; 5</mark>',
+    );
+    expect(ltGt.vocabNotes[1]!.id).not.toBe(ltGt.vocabNotes[2]!.id);
+
+    const overlapZh = compileZhToEnNotes(
+      '别把它当成理所当然。',
+      {
+        en: "Don't take it for granted.",
+        reg: 'casual',
+        nu: '常见固定搭配',
+        hl: [
+          { t: 'take it for granted', n: 1, m: '把它当理所当然' },
+          { t: 'for granted', n: 1, m: '理所当然' },
+        ],
+      },
+      CTX,
+    );
+    expect(overlapZh.errors).toEqual([]);
+    expect(overlapZh.primaryNote!.fields.EnglishMarked).toContain(
+      '<mark class="wa-hl">take it for granted</mark>',
+    );
   });
 });

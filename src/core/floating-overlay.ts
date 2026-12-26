@@ -40,12 +40,15 @@ export interface FloatingControllerOptions {
   extensionOrigin?: string;
   onDockSidePanel: () => void;
   onClose?: () => void;
+  /** Require real user events (`e.isTrusted`); defaults to true in production. */
+  requireTrustedEvents?: boolean;
   doc?: Document;
   win?: Window;
 }
 
 export class FloatingWindowController {
   private host: HTMLDivElement | null = null;
+  private shadow: ShadowRoot | null = null;
   private winEl: HTMLDivElement | null = null;
   private iframeEl: HTMLIFrameElement | null = null;
   private pinBtn: HTMLButtonElement | null = null;
@@ -54,10 +57,12 @@ export class FloatingWindowController {
   private readonly doc: Document;
   private readonly win: Window;
   private readonly allowedOrigins: Set<string>;
+  private readonly requireTrusted: boolean;
 
   constructor(private readonly opts: FloatingControllerOptions) {
     this.doc = opts.doc ?? document;
     this.win = opts.win ?? window;
+    this.requireTrusted = opts.requireTrustedEvents ?? true;
     this.allowedOrigins = new Set<string>();
     try {
       const parsed = new URL(opts.iframeUrl).origin;
@@ -80,6 +85,11 @@ export class FloatingWindowController {
 
   isPinned(): boolean {
     return this.pinned;
+  }
+
+  /** Test-only handle to the closed ShadowRoot (never exposed to webpage Main World). */
+  getShadowRootForTest(): ShadowRoot | null {
+    return this.shadow;
   }
 
   setPinned(next: boolean): void {
@@ -108,7 +118,7 @@ export class FloatingWindowController {
     const host = this.doc.createElement('div');
     host.setAttribute('data-withanki-float', '1');
     host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
-    const shadow = host.attachShadow({ mode: 'open' });
+    const shadow = host.attachShadow({ mode: 'closed' });
 
     const style = this.doc.createElement('style');
     style.textContent = FLOAT_STYLES;
@@ -120,6 +130,7 @@ export class FloatingWindowController {
     bar.className = 'wa-bar';
     bar.title = '拖动移动悬浮窗（双击复位）';
     bar.addEventListener('dblclick', (e) => {
+      if (this.requireTrusted && !e.isTrusted) return;
       if (e.target instanceof Element && e.target.closest('button')) return;
       const vp = { width: this.win.innerWidth, height: this.win.innerHeight };
       this.applyRect(computeFloatingRect(null, vp));
@@ -144,6 +155,7 @@ export class FloatingWindowController {
     );
     pinBtn.setAttribute('aria-label', '固定悬浮窗');
     pinBtn.addEventListener('click', (e) => {
+      if (this.requireTrusted && !e.isTrusted) return;
       e.stopPropagation();
       this.setPinned(!this.pinned);
     });
@@ -155,6 +167,7 @@ export class FloatingWindowController {
     dockBtn.title = '切换到右侧边栏';
     dockBtn.setAttribute('aria-label', '切换到右侧边栏');
     dockBtn.addEventListener('click', (e) => {
+      if (this.requireTrusted && !e.isTrusted) return;
       e.stopPropagation();
       this.close();
       this.opts.onDockSidePanel();
@@ -167,6 +180,7 @@ export class FloatingWindowController {
     closeBtn.title = '关闭 (Esc)';
     closeBtn.setAttribute('aria-label', '关闭悬浮窗');
     closeBtn.addEventListener('click', (e) => {
+      if (this.requireTrusted && !e.isTrusted) return;
       e.stopPropagation();
       this.close();
     });
@@ -185,6 +199,7 @@ export class FloatingWindowController {
     (this.doc.body ?? this.doc.documentElement).appendChild(host);
 
     this.host = host;
+    this.shadow = shadow;
     this.winEl = winEl;
     this.iframeEl = iframe;
     this.pinBtn = pinBtn;
@@ -203,6 +218,7 @@ export class FloatingWindowController {
       this.host.remove();
     }
     this.host = null;
+    this.shadow = null;
     this.winEl = null;
     this.iframeEl = null;
     this.pinBtn = null;
@@ -235,6 +251,8 @@ export class FloatingWindowController {
     let origTop = 0;
 
     bar.addEventListener('pointerdown', (e) => {
+      if (this.requireTrusted && !e.isTrusted) return;
+      if (e.button !== 0) return;
       if (e.target instanceof Element && e.target.closest('button')) return;
       if (!this.winEl) return;
       dragging = true;
@@ -251,7 +269,10 @@ export class FloatingWindowController {
       if (!dragging || !this.winEl) return;
       const clamped = clampFloatingPosition(
         { left: origLeft + (e.clientX - startX), top: origTop + (e.clientY - startY) },
-        { width: this.winEl.offsetWidth || FLOAT_WIDTH, height: this.winEl.offsetHeight || 420 },
+        {
+          width: this.winEl.offsetWidth || Number.parseFloat(this.winEl.style.width) || FLOAT_WIDTH,
+          height: this.winEl.offsetHeight || Number.parseFloat(this.winEl.style.height) || 420,
+        },
         { width: this.win.innerWidth, height: this.win.innerHeight },
       );
       this.winEl.style.left = `${clamped.left}px`;
@@ -267,21 +288,23 @@ export class FloatingWindowController {
     };
     bar.addEventListener('pointerup', endDrag);
     bar.addEventListener('pointercancel', endDrag);
+    bar.addEventListener('lostpointercapture', endDrag);
   }
 
   private readonly handleWindowResize = (): void => {
     if (!this.host?.isConnected || !this.winEl || !this.currentPos) return;
+    const viewport = { width: this.win.innerWidth, height: this.win.innerHeight };
+    const sized = computeFloatingRect(null, viewport);
     const clamped = clampFloatingPosition(
       this.currentPos,
-      { width: this.winEl.offsetWidth || FLOAT_WIDTH, height: this.winEl.offsetHeight || 420 },
-      { width: this.win.innerWidth, height: this.win.innerHeight },
+      { width: sized.width, height: sized.height },
+      viewport,
     );
-    this.winEl.style.left = `${clamped.left}px`;
-    this.winEl.style.top = `${clamped.top}px`;
-    this.currentPos = clamped;
+    this.applyRect({ width: sized.width, height: sized.height, ...clamped });
   };
 
   private readonly handleOutsideMouseDown = (e: MouseEvent): void => {
+    if (this.requireTrusted && !e.isTrusted) return;
     if (!this.host?.isConnected || this.pinned) return;
     const path = e.composedPath?.() ?? [];
     if (path.includes(this.host)) return;
@@ -294,6 +317,7 @@ export class FloatingWindowController {
   };
 
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
+    if (this.requireTrusted && !e.isTrusted) return;
     if (e.key === 'Escape' && this.host?.isConnected && !this.pinned) {
       this.close();
     }

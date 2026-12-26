@@ -9,8 +9,8 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /sk-ant-[A-Za-z0-9_-]{8,}/g,
   /sk-[A-Za-z0-9_-]{12,}/g,
   /AIza[0-9A-Za-z_-]{20,}/g,
-  /Bearer\s+[A-Za-z0-9._-]{8,}/gi,
-  /(Ocp-Apim-Subscription-Key|x-api-key|apiKey|azureTtsKey|ankiApiKey)\s*[:=]\s*["']?[^\s,"'}]+/gi,
+  /Bearer\s+[A-Za-z0-9._~+/=:-]{8,}/gi,
+  /(Ocp-Apim-Subscription-Key|x-api-key|x-goog-api-key|Authorization|apiKey|azureTtsKey|ankiApiKey)["']?\s*[:=]\s*["']?(?:(?:Bearer|Basic|Token)\s+)?[^\s,"'}]+/gi,
 ];
 
 export function redactSecrets(input: string, extraSecrets: readonly string[] = []): string {
@@ -62,20 +62,32 @@ function getDefaultStorage(): SessionStorageLike | null {
 export class DiagnosticsStore {
   private readonly storage: SessionStorageLike | null;
   private memoryFallback: DiagnosticEvent[] = [];
+  private writeChain: Promise<void> = Promise.resolve();
 
   constructor(storage?: SessionStorageLike | null) {
     this.storage = storage === undefined ? getDefaultStorage() : storage;
   }
 
-  async record(event: DiagnosticEvent, extraSecrets: readonly string[] = []): Promise<void> {
-    const clean = sanitizeDiagnosticEvent(event, extraSecrets);
-    const list = await this.list();
-    const next = [...list, clean].slice(-LIMITS.MAX_DIAGNOSTIC_EVENTS);
-    if (this.storage) {
-      await this.storage.set({ [STORAGE_KEYS.DIAGNOSTICS]: next });
-    } else {
-      this.memoryFallback = next;
-    }
+  record(event: DiagnosticEvent, extraSecrets: readonly string[] = []): Promise<void> {
+    const task = this.writeChain.then(async () => {
+      try {
+        const clean = sanitizeDiagnosticEvent(event, extraSecrets);
+        const list = await this.list();
+        const next = [...list, clean].slice(-LIMITS.MAX_DIAGNOSTIC_EVENTS);
+        if (this.storage) {
+          await this.storage.set({ [STORAGE_KEYS.DIAGNOSTICS]: next });
+        } else {
+          this.memoryFallback = next;
+        }
+      } catch {
+        // Diagnostics must never surface unhandled storage rejections into user workflows.
+      }
+    });
+    this.writeChain = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
   }
 
   async list(): Promise<DiagnosticEvent[]> {
@@ -87,12 +99,23 @@ export class DiagnosticsStore {
     return [...this.memoryFallback];
   }
 
-  async clear(): Promise<void> {
-    if (this.storage) {
-      await this.storage.set({ [STORAGE_KEYS.DIAGNOSTICS]: [] });
-    } else {
-      this.memoryFallback = [];
-    }
+  clear(): Promise<void> {
+    const task = this.writeChain.then(async () => {
+      try {
+        if (this.storage) {
+          await this.storage.set({ [STORAGE_KEYS.DIAGNOSTICS]: [] });
+        } else {
+          this.memoryFallback = [];
+        }
+      } catch {
+        // Ignore storage errors on best-effort log clear.
+      }
+    });
+    this.writeChain = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
   }
 
   async exportRedactedJson(extraSecrets: readonly string[] = []): Promise<string> {

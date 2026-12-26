@@ -62,4 +62,48 @@ describe('diagnostics redaction and bounded ring buffer', () => {
     expect(list[0]!.action).toBe('ev-15');
     expect(list[list.length - 1]!.action).toBe(`ev-${LIMITS.MAX_DIAGNOSTIC_EVENTS + 14}`);
   });
+
+  it('serializes concurrent record() calls and redacts Gemini headers & base64 Bearer tokens', async () => {
+    const storeMap: Record<string, unknown> = {};
+    const store = new DiagnosticsStore({
+      async get(k) {
+        return { [k]: storeMap[k] };
+      },
+      async set(items) {
+        await new Promise((r) => setTimeout(r, 4));
+        Object.assign(storeMap, items);
+      },
+    });
+
+    await Promise.all(
+      Array.from({ length: 6 }, (_, i) =>
+        store.record({
+          ts: i,
+          scope: 'llm',
+          action: `evt-${i} x-goog-api-key: gm_secret_99 Bearer abc+/=def123== {"apiKey":"json_secret_7"} Authorization: Basic dXNlcjpwYXNz`,
+          ok: true,
+          durationMs: i,
+        }),
+      ),
+    );
+    const events = await store.list();
+    expect(events).toHaveLength(6);
+    const exported = await store.exportRedactedJson();
+    expect(exported).not.toContain('gm_secret_99');
+    expect(exported).not.toContain('abc+/=def123==');
+    expect(exported).not.toContain('json_secret_7');
+    expect(exported).not.toContain('dXNlcjpwYXNz');
+
+    // clear() serializes behind in-flight record() instead of letting stale record() resurrect logs
+    const pRecord = store.record({
+      ts: 99,
+      scope: 'ui',
+      action: 'before-clear',
+      ok: true,
+      durationMs: 1,
+    });
+    const pClear = store.clear();
+    await Promise.all([pRecord, pClear]);
+    expect(await store.list()).toEqual([]);
+  });
 });

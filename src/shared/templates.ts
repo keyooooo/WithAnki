@@ -24,7 +24,7 @@ const SHARED_CSS = `
   --wa-hl-fg: #1f2328;
   --wa-accent: #1d4ed8;
 }
-.nightMode, .night_mode, .card.nightMode, .card.night_mode {
+.nightMode, .night_mode, .nightMode .card, .night_mode .card, .card.nightMode, .card.night_mode {
   --wa-bg: #1e1e1e;
   --wa-fg: #e6edf3;
   --wa-muted: #9da7b3;
@@ -114,7 +114,7 @@ export const ANKI_TEMPLATES: Record<NoteTypeName, AnkiTemplateSpec> = {
         Back: [
           `<div class="wa-sent">{{SentenceMarked}}</div>`,
           AUDIO_BLOCK,
-          `<hr class="wa-hr">`,
+          `<hr id="answer" class="wa-hr">`,
           `<div class="wa-target">{{TargetDisplay}}</div>`,
           `{{#IPA_POS}}<div class="wa-ipa">{{IPA_POS}}</div>{{/IPA_POS}}`,
           `<div class="wa-meaning">{{MeaningContext}}</div>`,
@@ -137,7 +137,7 @@ export const ANKI_TEMPLATES: Record<NoteTypeName, AnkiTemplateSpec> = {
         Back: [
           `<div class="wa-sent">{{cloze:ClozeText}}</div>`,
           AUDIO_BLOCK,
-          `<hr class="wa-hr">`,
+          `<hr id="answer" class="wa-hr">`,
           `<div class="wa-meaning">{{RuleSummary}}</div>`,
           `{{#GrammarDetails}}<details class="wa-details"><summary>句法详情与译文</summary><div class="wa-details-body">{{GrammarDetails}}</div></details>{{/GrammarDetails}}`,
           `{{#SourceMeta}}<div class="wa-meta">{{SourceMeta}}</div>{{/SourceMeta}}`,
@@ -160,7 +160,7 @@ export const ANKI_TEMPLATES: Record<NoteTypeName, AnkiTemplateSpec> = {
         Back: [
           `{{#RegisterHint}}<div class="wa-badge">{{RegisterHint}}</div>{{/RegisterHint}}`,
           `<div class="wa-trans">{{ChinesePrompt}}</div>`,
-          `<hr class="wa-hr">`,
+          `<hr id="answer" class="wa-hr">`,
           `<div class="wa-sent">{{EnglishMarked}}</div>`,
           AUDIO_BLOCK,
           `{{#NuanceNotes}}<details class="wa-details"><summary>地道表达解析与替换说法</summary><div class="wa-details-body">{{NuanceNotes}}</div></details>{{/NuanceNotes}}`,

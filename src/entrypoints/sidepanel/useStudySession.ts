@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useMemo, useRef, useState } from 'preact/hooks';
 import { DiagnosticsStore } from '../../core/diagnostics';
 import { analyzeSentence, askFollowup } from '../../core/llm-client';
 import { clampSelectionLength, detectStudyMode } from '../../core/sentence';
@@ -8,7 +8,6 @@ import {
   DEFAULT_SETTINGS,
   type DisplayMode,
   type EnStudyLlmPayload,
-  type PendingSelection,
   type QueueItem,
   type Result,
   type RuntimeMessage,
@@ -20,23 +19,21 @@ import {
 } from '../../shared/contracts';
 import {
   buildInitialCheckedIds,
-  clearPendingSelection,
   compileSessionBundle,
   defaultLoadSettings,
   defaultSaveSettings,
   defaultSendMessage,
   persistSessionSnapshot,
-  readInitialSessionStorage,
   readQueueFromStorage,
   recordAnalyzeDiagnostic,
   runEnPostEnrichment,
   type SessionSnapshot,
+  type SpeakOptions,
   selectCheckedNotes,
-  shouldConsumePendingSelection,
-  subscribeSessionStorage,
   uncheckDuplicateVocab,
 } from './session-bridge';
-import { useSessionActions } from './useSessionActions';
+import { type ErrorOrigin, useSessionActions } from './useSessionActions';
+import { useDebouncedSnapshotPersistence, useSessionLifecycle } from './useSessionLifecycle';
 
 export interface StudySessionDeps {
   sendMessage?: <T>(msg: RuntimeMessage) => Promise<Result<T>>;
@@ -47,6 +44,7 @@ export interface StudySessionDeps {
 }
 
 const diagnostics = new DiagnosticsStore();
+const EMPTY_SPEAK_OPTS: SpeakOptions = { cards: {}, zhCtx: false };
 
 export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMode = 'sidepanel') {
   const sendMsg = deps.sendMessage ?? defaultSendMessage;
@@ -67,60 +65,30 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
   const [enPayload, setEnPayload] = useState<EnStudyLlmPayload | null>(null);
   const [zhPayload, setZhPayload] = useState<ZhToEnLlmPayload | null>(null);
   const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>({});
-  const [speakOpts, setSpeakOpts] = useState<{ cards: Record<number, boolean>; zhCtx: boolean }>({
-    cards: {},
-    zhCtx: false,
-  });
+  const [speakOpts, setSpeakOpts] = useState<SpeakOptions>(EMPTY_SPEAK_OPTS);
   const [dupStatuses, setDupStatuses] = useState<Record<string, AnkiDupStatus>>({});
   const [ipaMap, setIpaMap] = useState<Record<string, string>>({});
   const [usage, setUsage] = useState<TokenUsage | null>(null);
-  const [repaired, setRepaired] = useState(false);
   const [warnings, setWarnings] = useState<AppError[]>([]);
-  const [error, setError] = useState<AppError | null>(null);
+  const [error, setErrorState] = useState<AppError | null>(null);
+  const [errorOrigin, setErrorOrigin] = useState<ErrorOrigin>('analyze');
   const [queueItems, setQueueItems] = useState<QueueItem[]>([]);
+  const [analysisGen, setAnalysisGen] = useState(0);
 
   const abortRef = useRef<AbortController | null>(null);
   const sessionGenRef = useRef<number>(0);
-  const lastRequestIdRef = useRef<number>(0);
   const settingsRef = useRef<WithAnkiSettings>(DEFAULT_SETTINGS);
   const settingsReadyRef = useRef<Promise<WithAnkiSettings> | null>(null);
   settingsRef.current = settings;
 
+  const setSessionError = useCallback((err: AppError | null, origin: ErrorOrigin = 'analyze') => {
+    setErrorState(err);
+    if (err) setErrorOrigin(origin);
+  }, []);
+
   const refreshQueue = useCallback(async () => {
     setQueueItems(await readQueueFromStorage());
   }, []);
-
-  const syncSnapshot = useCallback(
-    (overrides: Partial<SessionSnapshot>) => {
-      persistSessionSnapshot({
-        mode,
-        sentence,
-        selectedText,
-        sourceUrl,
-        sourceTitle,
-        truncated,
-        enPayload,
-        zhPayload,
-        usage,
-        repaired,
-        warnings,
-        ...overrides,
-      });
-    },
-    [
-      mode,
-      sentence,
-      selectedText,
-      sourceUrl,
-      sourceTitle,
-      truncated,
-      enPayload,
-      zhPayload,
-      usage,
-      repaired,
-      warnings,
-    ],
-  );
 
   const compiledBundle = useMemo(
     () =>
@@ -167,15 +135,105 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
     followupFn,
     diagnostics,
     refreshQueue,
-    syncSnapshot,
     setStatus,
-    setError,
+    setSessionError,
     setEnPayload,
     setZhPayload,
     setCheckedIds,
     setSpeakOpts,
     setUsage,
   });
+
+  // Persist only mode-matched snapshots; flush immediately on pagehide/unmount for Dock handoff.
+  const activeSnapshot = useMemo<SessionSnapshot | null>(() => {
+    const modeMatchesPayload =
+      (mode === 'en_study' && Boolean(enPayload)) || (mode === 'zh_to_en' && Boolean(zhPayload));
+    if (!sentence || !modeMatchesPayload) return null;
+    return {
+      mode,
+      sentence,
+      selectedText,
+      sourceUrl,
+      sourceTitle,
+      truncated,
+      enPayload,
+      zhPayload,
+      speakOpts,
+      usage,
+      warnings,
+    };
+  }, [
+    mode,
+    sentence,
+    selectedText,
+    sourceUrl,
+    sourceTitle,
+    truncated,
+    enPayload,
+    zhPayload,
+    speakOpts,
+    usage,
+    warnings,
+  ]);
+  useDebouncedSnapshotPersistence(activeSnapshot);
+
+  const restoreSnapshot = useCallback(
+    (snapshot: SessionSnapshot, activeSettings: WithAnkiSettings) => {
+      abortRef.current?.abort();
+      actions.resetInteractionState();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      sessionGenRef.current += 1;
+
+      const restoredSpeak = snapshot.speakOpts ?? EMPTY_SPEAK_OPTS;
+      setModeState(snapshot.mode);
+      setSentence(snapshot.sentence);
+      setSelectedText(snapshot.selectedText);
+      setSourceUrl(snapshot.sourceUrl);
+      setSourceTitle(snapshot.sourceTitle);
+      setTruncated(snapshot.truncated);
+      setEnPayload(snapshot.enPayload);
+      setZhPayload(snapshot.zhPayload);
+      setSpeakOpts(restoredSpeak);
+      setDupStatuses({});
+      setIpaMap({});
+      setUsage(snapshot.usage);
+      setWarnings(snapshot.warnings ?? []);
+      setSessionError(null);
+      setAnalysisGen((g) => g + 1);
+
+      const restored = compileSessionBundle({
+        mode: snapshot.mode,
+        cardMode: activeSettings.cardMode,
+        sentence: snapshot.sentence,
+        enPayload: snapshot.enPayload,
+        zhPayload: snapshot.zhPayload,
+        sourceTitle: snapshot.sourceTitle,
+        sourceUrl: snapshot.sourceUrl,
+        ipaMap: {},
+        speakCards: restoredSpeak.cards,
+        zhContextCard: restoredSpeak.zhCtx,
+      });
+      setCheckedIds(buildInitialCheckedIds(restored, snapshot.mode));
+      setStatus('ready');
+
+      if (snapshot.mode === 'en_study' && snapshot.enPayload) {
+        runEnPostEnrichment({
+          sentence: snapshot.sentence,
+          vocabEntries: restored.vocabEntries,
+          enableDictIpa: activeSettings.enableDictIpa,
+          signal: ctrl.signal,
+          sendMsg,
+          onDupStatuses: (statuses) => {
+            setDupStatuses(statuses);
+            setCheckedIds((prev) => uncheckDuplicateVocab(prev, restored.vocabEntries, statuses));
+          },
+          onIpaMap: setIpaMap,
+        });
+      }
+    },
+    [actions.resetInteractionState, sendMsg, setSessionError],
+  );
 
   const runAnalysis = useCallback(
     async (input: {
@@ -190,11 +248,14 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
       const clamped = clampSelectionLength(input.sentence, input.selectedText ?? input.sentence);
       if (!clamped.text) {
         setStatus('error');
-        setError({
-          code: 'SELECTION_EMPTY',
-          message: '请先选中或输入一段文本。',
-          retryable: false,
-        });
+        setSessionError(
+          {
+            code: 'SELECTION_EMPTY',
+            message: '请先选中或输入一段文本。',
+            retryable: false,
+          },
+          'analyze',
+        );
         return;
       }
 
@@ -222,13 +283,13 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
       setTruncated(nextTrunc);
       setEnPayload(null);
       setZhPayload(null);
-      setSpeakOpts({ cards: {}, zhCtx: false });
+      setSpeakOpts(EMPTY_SPEAK_OPTS);
       setDupStatuses({});
       setIpaMap({});
       setWarnings([]);
-      setError(null);
-      setRepaired(false);
+      setSessionError(null);
       setStatus('analyzing');
+      setAnalysisGen((g) => g + 1);
 
       const onRepairStart = () => {
         if (!controller.signal.aborted) setStatus('repairing');
@@ -249,7 +310,7 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
 
       if (!res.ok) {
         setStatus('error');
-        setError(res.error);
+        setSessionError(res.error, 'analyze');
         recordAnalyzeDiagnostic(diagnostics, {
           mode: input.mode,
           startedAt,
@@ -261,7 +322,6 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
       }
 
       setUsage(res.data.usage);
-      setRepaired(res.data.repaired);
       setWarnings(res.data.warnings);
       recordAnalyzeDiagnostic(diagnostics, {
         mode: input.mode,
@@ -298,8 +358,8 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
         truncated: nextTrunc,
         enPayload: nextEn,
         zhPayload: nextZh,
+        speakOpts: EMPTY_SPEAK_OPTS,
         usage: res.data.usage,
-        repaired: res.data.repaired,
         warnings: res.data.warnings,
       });
 
@@ -320,101 +380,24 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
         });
       }
     },
-    [actions.resetInteractionState, analyzeFn, sendMsg],
+    [actions.resetInteractionState, analyzeFn, sendMsg, setSessionError],
   );
 
-  // Cold-start race-free consumer: await settingsPromise before running any pendingSelection.
-  useEffect(() => {
-    let mounted = true;
-    const settingsPromise = loadSettingsFn().then((loaded) => {
-      if (mounted) {
-        setSettings(loaded);
-        settingsRef.current = loaded;
-      }
-      return loaded;
-    });
-    settingsReadyRef.current = settingsPromise;
-
-    const hostTabIdPromise: Promise<number | null> =
-      surface === 'floating'
-        ? sendMsg<number | null>({ type: 'GET_SENDER_TAB_ID' }).then((res) =>
-            res.ok && typeof res.data === 'number' ? res.data : null,
-          )
-        : Promise.resolve(null);
-
-    const consumePending = async (pending: PendingSelection | undefined) => {
-      if (!mounted || !pending || pending.requestId <= lastRequestIdRef.current) return;
-      const hostTabId = await hostTabIdPromise;
-      if (!mounted || !shouldConsumePendingSelection(pending, surface, hostTabId)) return;
-      if (pending.requestId <= lastRequestIdRef.current) return;
-      lastRequestIdRef.current = pending.requestId;
-      await clearPendingSelection();
-      void sendMsg({ type: 'REFRESH_QUEUE_BADGE' });
-      const loaded = await (settingsReadyRef.current ?? settingsPromise);
-      if (!mounted || pending.requestId !== lastRequestIdRef.current) return;
-      await runAnalysis({
-        sentence: pending.sentence,
-        selectedText: pending.selectedText,
-        mode: pending.mode,
-        sourceUrl: pending.sourceUrl,
-        sourceTitle: pending.sourceTitle,
-        truncated: pending.truncated,
-        overrideSettings: loaded,
-      });
-    };
-
-    void (async () => {
-      await settingsPromise;
-      if (!mounted) return;
-      await refreshQueue();
-      const [{ pending, snapshot }, hostTabId] = await Promise.all([
-        readInitialSessionStorage(),
-        hostTabIdPromise,
-      ]);
-      if (pending && shouldConsumePendingSelection(pending, surface, hostTabId)) {
-        await consumePending(pending);
-        return;
-      }
-      if (snapshot && mounted && lastRequestIdRef.current === 0 && sessionGenRef.current === 0) {
-        setModeState(snapshot.mode);
-        setSentence(snapshot.sentence);
-        setSelectedText(snapshot.selectedText);
-        setSourceUrl(snapshot.sourceUrl);
-        setSourceTitle(snapshot.sourceTitle);
-        setTruncated(snapshot.truncated);
-        setEnPayload(snapshot.enPayload);
-        setZhPayload(snapshot.zhPayload);
-        setUsage(snapshot.usage);
-        setRepaired(snapshot.repaired);
-        setWarnings(snapshot.warnings);
-        const restored = compileSessionBundle({
-          mode: snapshot.mode,
-          cardMode: settingsRef.current.cardMode,
-          sentence: snapshot.sentence,
-          enPayload: snapshot.enPayload,
-          zhPayload: snapshot.zhPayload,
-          sourceTitle: snapshot.sourceTitle,
-          sourceUrl: snapshot.sourceUrl,
-          ipaMap: {},
-        });
-        setCheckedIds(buildInitialCheckedIds(restored, snapshot.mode));
-        setStatus('ready');
-      }
-    })();
-
-    const unsubscribe = subscribeSessionStorage({
-      onPending: (nextPending) => {
-        void consumePending(nextPending);
-      },
-      onQueue: setQueueItems,
-    });
-    return () => {
-      mounted = false;
-      abortRef.current?.abort();
-      actions.cancelFollowup();
-      unsubscribe();
-    };
-  }, [actions.cancelFollowup, loadSettingsFn, refreshQueue, runAnalysis, sendMsg, surface]);
+  useSessionLifecycle({
+    surface,
+    loadSettingsFn,
+    sendMsg,
+    refreshQueue,
+    setSettings,
+    setQueueItems,
+    settingsRef,
+    settingsReadyRef,
+    sessionGenRef,
+    abortRef,
+    cancelFollowup: actions.cancelFollowup,
+    restoreSnapshot,
+    runAnalysis,
+  });
 
   const setMode = useCallback(
     (nextMode: StudyMode) => {
@@ -422,11 +405,20 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
       actions.cancelFollowup();
       sessionGenRef.current += 1;
       setModeState(nextMode);
-      setError(null);
+      setSessionError(null);
       actions.setImportSummary(null);
-      setStatus((prev) => (prev === 'analyzing' || prev === 'repairing' ? 'idle' : prev));
+      const targetHasPayload =
+        (nextMode === 'en_study' && Boolean(enPayload)) ||
+        (nextMode === 'zh_to_en' && Boolean(zhPayload));
+      setStatus((prev) =>
+        prev === 'analyzing' || prev === 'repairing' || prev === 'importing' || prev === 'error'
+          ? targetHasPayload
+            ? 'ready'
+            : 'idle'
+          : prev,
+      );
     },
-    [actions.cancelFollowup, actions.setImportSummary],
+    [actions.cancelFollowup, actions.setImportSummary, enPayload, setSessionError, zhPayload],
   );
 
   const persistSettings = useCallback(
@@ -435,7 +427,10 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
       setSettings(next);
       settingsRef.current = next;
       settingsReadyRef.current = Promise.resolve(next);
-      if (cardModeChanged) actions.setImportSummary(null);
+      if (cardModeChanged) {
+        actions.setImportSummary(null);
+        setAnalysisGen((g) => g + 1);
+      }
       await saveSettingsFn(next);
     },
     [actions.setImportSummary, saveSettingsFn],
@@ -466,12 +461,14 @@ export function useStudySession(deps: StudySessionDeps = {}, surface: DisplayMod
     speakOpts,
     dupStatuses,
     usage,
-    repaired,
     warnings,
     error,
+    errorOrigin,
+    analysisGen,
     importSummary: actions.importSummary,
     followups: actions.followups,
     followupBusy: actions.followupBusy,
+    followupError: actions.followupError,
     queueItems,
     compiledBundle,
     selectedNotes,

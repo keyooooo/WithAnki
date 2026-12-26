@@ -1,4 +1,4 @@
-import type { TriggerPlacement } from '../shared/contracts';
+import type { TriggerPlacement } from '../shared/ui-prefs';
 
 export interface SimpleRect {
   left: number;
@@ -44,7 +44,7 @@ export function computeTriggerPosition(
     }
     return {
       left: Math.round(clampedLeft),
-      top: Math.min(viewport.height - btnH - 8, Math.round(rect.bottom + 48)),
+      top: Math.max(8, Math.min(viewport.height - btnH - 8, Math.round(rect.bottom + 48))),
     };
   }
 
@@ -52,7 +52,10 @@ export function computeTriggerPosition(
   if (belowTop + btnH <= viewport.height - 8) {
     return { left: Math.round(clampedLeft), top: Math.round(belowTop) };
   }
-  return { left: Math.round(clampedLeft), top: Math.max(8, Math.round(rect.top - btnH - 8)) };
+  return {
+    left: Math.round(clampedLeft),
+    top: Math.max(8, Math.min(viewport.height - btnH - 8, Math.round(rect.top - btnH - 8))),
+  };
 }
 
 export function clampFloatingPosition(

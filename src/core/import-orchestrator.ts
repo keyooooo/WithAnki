@@ -6,6 +6,7 @@ import {
   makeAudioFilename,
   type NoteTypeName,
   normalizeKeyText,
+  resolveAzureTtsVoice,
   type WithAnkiSettings,
 } from '../shared/contracts';
 import type { AnkiClient } from './anki-client';
@@ -94,6 +95,15 @@ async function handlePrecheckFailure(
       showMultiCardTip: false,
     };
   }
+  await deps.diagnostics?.record({
+    ts: Date.now(),
+    scope: 'anki',
+    action: 'import_precheck_failed',
+    ok: false,
+    durationMs: Date.now() - startedAt,
+    errorCode: error.code,
+    meta: { count: notes.length },
+  });
   return {
     outcomes: notes.map((n) => ({
       noteId: n.id,
@@ -192,6 +202,7 @@ export async function runImportBatch(
   let ttsUsed: ImportBatchSummary['ttsUsed'] = 'fallback_native';
   let ttsWarning: ErrorCode | undefined;
   const hasAzure = Boolean(settings.azureTtsRegion.trim() && settings.azureTtsKey.trim());
+  const effectiveVoice = resolveAzureTtsVoice(settings.azureTtsVoice);
   const ttsCache = new Map<string, string>();
   const ttsFn =
     deps.synthesizeTts ??
@@ -199,7 +210,7 @@ export async function runImportBatch(
       synthesizeAzureTts(sent, {
         region: settings.azureTtsRegion,
         key: settings.azureTtsKey,
-        voice: settings.azureTtsVoice,
+        voice: effectiveVoice,
       }));
 
   const resolveAudioTag = async (rawSentence: string): Promise<string> => {
@@ -209,7 +220,7 @@ export async function runImportBatch(
     const hit = ttsCache.get(cacheKey);
     if (hit !== undefined) return hit;
 
-    const expectedFilename = makeAudioFilename(clean, settings.azureTtsVoice);
+    const expectedFilename = makeAudioFilename(clean, effectiveVoice);
     const existsRes = await deps.anki.mediaExists(expectedFilename);
     if (!existsRes.ok && isOfflineQueueableError(existsRes.error.code)) {
       // Anki disconnected mid-batch: skip TTS synthesis so Azure quota isn't wasted or misreported.
@@ -222,7 +233,13 @@ export async function runImportBatch(
       return tag;
     }
 
-    const ttsRes = await ttsFn(clean);
+    const ttsRes = await ttsFn(clean).catch((err) => ({
+      ok: false as const,
+      error: {
+        code: 'TTS_FAILED_FALLBACK' as const,
+        message: err instanceof Error ? err.message : String(err),
+      },
+    }));
     if (ttsRes.ok) {
       const stored = await deps.anki.storeMediaBase64(ttsRes.data.filename, ttsRes.data.base64);
       if (stored.ok) {
@@ -231,6 +248,7 @@ export async function runImportBatch(
         ttsUsed = 'azure';
         return tag;
       }
+      if (isOfflineQueueableError(stored.error.code)) return '';
       ttsWarning = 'TTS_FAILED_FALLBACK';
     } else {
       ttsWarning = 'TTS_FAILED_FALLBACK';
@@ -299,6 +317,18 @@ export async function runImportBatch(
         errorCode: addRes.error.code,
         message: addRes.error.message,
       });
+      if (addRes.error.code === 'ANKI_UNREACHABLE') {
+        for (const rem of addable.slice(i + 1)) {
+          outcomes.push({
+            noteId: rem.id,
+            label: rem.label,
+            status: 'failed',
+            errorCode: addRes.error.code,
+            message: addRes.error.message,
+          });
+        }
+        break;
+      }
     }
   }
 
@@ -311,6 +341,9 @@ export async function runImportBatch(
     }
   }
 
+  const finalTtsUsed: ImportBatchSummary['ttsUsed'] =
+    importedCount === 0 && ttsUsed === 'fallback_native' ? 'skipped' : ttsUsed;
+
   await deps.diagnostics?.record(
     {
       ts: Date.now(),
@@ -320,18 +353,19 @@ export async function runImportBatch(
         importedCount > 0 || checkRes.data.duplicates.length + dupInAddCount > 0 || queuedCount > 0,
       durationMs: Date.now() - startedAt,
       errorCode: firstErrorCode ?? ttsWarning,
-      meta: { importedCount, queuedCount, total: notes.length, ttsUsed },
+      meta: { importedCount, queuedCount, total: notes.length, ttsUsed: finalTtsUsed },
     },
     [settings.ankiApiKey, settings.azureTtsKey],
   );
 
-  return { outcomes, ttsUsed, ttsWarning, showMultiCardTip };
+  return { outcomes, ttsUsed: finalTtsUsed, ttsWarning, showMultiCardTip };
 }
 
 export async function syncOfflineQueueItems(
   settings: WithAnkiSettings,
   deps: ImportOrchestratorDeps,
 ): Promise<{ synced: number; duplicates: number; failed: number; remaining: number }> {
+  const startedAt = Date.now();
   const items = await deps.queue.list();
   if (items.length === 0) return { synced: 0, duplicates: 0, failed: 0, remaining: 0 };
 
@@ -347,11 +381,13 @@ export async function syncOfflineQueueItems(
   let synced = 0;
   let duplicates = 0;
   let failed = 0;
-  const toRemove: string[] = [];
+  let ankiUnreachable = false;
 
   for (const group of groups.values()) {
+    if (ankiUnreachable) break;
     const deckName = group[0]!.deckName;
     const sentence = group[0]!.note.sentencePlainForTts;
+    const noteIdToQueueId = new Map(group.map((g) => [g.note.id, g.id]));
     for (const item of group) {
       await deps.queue.updateStatus(item.id, 'syncing');
     }
@@ -365,23 +401,36 @@ export async function syncOfflineQueueItems(
       { allowOfflineEnqueue: false },
     );
 
+    const groupRemoveIds: string[] = [];
     for (const outcome of summary.outcomes) {
+      const queueId = noteIdToQueueId.get(outcome.noteId) ?? outcome.noteId;
       if (outcome.status === 'imported') {
         synced += 1;
-        toRemove.push(outcome.noteId);
+        groupRemoveIds.push(queueId);
       } else if (outcome.status === 'duplicate') {
         duplicates += 1;
-        toRemove.push(outcome.noteId);
+        groupRemoveIds.push(queueId);
       } else {
         failed += 1;
-        await deps.queue.updateStatus(outcome.noteId, 'failed', outcome.errorCode);
+        await deps.queue.updateStatus(queueId, 'failed', outcome.errorCode);
+        if (outcome.errorCode === 'ANKI_UNREACHABLE') ankiUnreachable = true;
       }
+    }
+    // Flush removed items per group so SW termination never leaves imported notes stuck in 'syncing'.
+    if (groupRemoveIds.length > 0) {
+      await deps.queue.remove(groupRemoveIds);
     }
   }
 
-  if (toRemove.length > 0) {
-    await deps.queue.remove(toRemove);
-  }
   const remaining = (await deps.queue.list()).length;
+  await deps.diagnostics?.record({
+    ts: Date.now(),
+    scope: 'queue',
+    action: 'sync_offline_queue',
+    ok: failed === 0,
+    durationMs: Date.now() - startedAt,
+    ...(ankiUnreachable ? { errorCode: 'ANKI_UNREACHABLE' as const } : {}),
+    meta: { synced, duplicates, failed, remaining },
+  });
   return { synced, duplicates, failed, remaining };
 }

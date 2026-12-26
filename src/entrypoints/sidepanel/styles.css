@@ -221,6 +221,7 @@ textarea:focus,
 input[type="text"]:focus,
 input[type="password"]:focus,
 select:focus {
+  outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent);
 }

@@ -19,7 +19,7 @@ function extractBalancedJsonObject(text: string): string | null {
       }
       continue;
     }
-    if (ch === '"') {
+    if (depth > 0 && ch === '"') {
       inString = true;
       continue;
     }
